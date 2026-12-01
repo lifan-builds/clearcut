@@ -90,6 +90,7 @@ jobs:
         run: |
           cp "$RUNNER_TEMP/catalog.db" "$RUNNER_TEMP/$CATALOG.db"
           gh release upload latest-data "$RUNNER_TEMP/$CATALOG.db" --clobber --repo lifan-builds/clearcut-data
+          gh release edit latest-data --repo lifan-builds/clearcut-data --notes "Validated $CATALOG snapshot from run $GITHUB_RUN_ID"
 
   deploy-render:
     needs: refresh

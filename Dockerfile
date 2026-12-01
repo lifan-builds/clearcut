@@ -18,7 +18,11 @@ COPY catalogs ./catalogs
 COPY scripts ./scripts
 COPY app.py render_app.py ./
 
-RUN pip install --no-cache-dir . uvicorn && \
+RUN pip install --no-cache-dir . uvicorn
+
+# Bust the snapshot layer whenever clearcut-data publishes a new release asset.
+ADD https://github.com/lifan-builds/clearcut-data/releases.atom /tmp/clearcut-data-releases.atom
+RUN rm -f /tmp/clearcut-data-releases.atom && \
     python scripts/render_prepare.py --output /app/data
 
 EXPOSE 10000
