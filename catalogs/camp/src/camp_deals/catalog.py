@@ -155,7 +155,7 @@ CATALOG = Catalog(
         _shopify("Gossamer Gear", "www.gossamergear.com", "holiday-sale-2026", "shelters-sleeping-pads", "backpacks"),
         _shopify("Sea to Summit", "seatosummit.com", "sale-discontinued", "sleep-system-gear", "tents"),
         _shopify("Sports Basement", "www.sportsbasement.com", "sleeping-bags", "1-person-backpacking-tents", "2-person-backpacking-tents", "climbing"),
-        _shopify("HowNOT2", "hownot2.com", "ropes", "cams", "black-friday-2026-sterling-rope", "bolting-on-sale"),
+        _shopify("HowNOT2", "hownot2.com", "ropes", "cams", "bolting-on-sale"),
         _shopify("Outdoor Vitals", "outdoorvitals.com", "sleeping-bags", "tents", "backpacks"),
         _shopify("NEMO Equipment", "www.nemoequipment.com", "tents-and-shelters", "all-mens-sleeping-bags", "all-womens-sleeping-bags", "all-mountaineering-products"),
         _shopify("Big Agnes", "www.bigagnes.com", "backpacking-tents", "backpacking-sleeping-bags", "packs", "3n1-sleep-system"),

@@ -9,7 +9,7 @@ import httpx
 
 from deal_common.catalog.definition import Catalog, manufacturer_name
 from deal_common.catalog.storage import save_source
-from deal_common.http import DEFAULT_HEADERS, fetch_products
+from deal_common.http import DEFAULT_HEADERS, ShopifyPacer, fetch_products
 from deal_common.offers import (
     is_addon_variant,
     is_price_collapse_addon,
@@ -95,12 +95,13 @@ def _build_parser(source, catalog: Catalog):
 
 
 async def refresh(catalog: Catalog, path: Path, *, max_pages: int = 30,
-                  delay: float = 1.5, concurrency: int = 1, transport=None) -> list[dict]:
+                  delay: float = 1.5, concurrency: int = 16, transport=None) -> list[dict]:
     for source in catalog.sources:
         if source.currency != "USD":
             raise ValueError("These catalogs accept USD sources only")
 
     source_gate = asyncio.Semaphore(max(1, concurrency))
+    pacer = ShopifyPacer(global_gap=delay) if delay > 0 else None
     db_lock = asyncio.Lock()
 
     async with httpx.AsyncClient(headers=DEFAULT_HEADERS, timeout=30, follow_redirects=True,
@@ -118,6 +119,7 @@ async def refresh(catalog: Catalog, path: Path, *, max_pages: int = 30,
                             semaphore=asyncio.Semaphore(1), delay=source_delay,
                             max_pages=max_pages, outcome=outcome,
                             include_product=lambda product: catalog.classify(product) is not None,
+                            pacer=pacer,
                         ),
                         timeout=1800.0,
                     )

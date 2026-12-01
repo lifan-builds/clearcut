@@ -10,7 +10,7 @@ def verify(url: str, expected: str, timeout: int = 600) -> bool:
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
         try:
-            request = Request(url, headers={"Cache-Control": "no-cache"})
+            request = Request(url, headers={"Cache-Control": "no-cache", "User-Agent": "FreshPowder-SnapshotVerifier/1.0 (+https://freshpowder.clifan.com/how-it-works)"})
             with urlopen(request, timeout=20) as response:
                 result = json.load(response)
             observed = result.get("checked_at")

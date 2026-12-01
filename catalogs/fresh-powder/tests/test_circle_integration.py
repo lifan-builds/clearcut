@@ -83,3 +83,31 @@ def test_configured_circle_conflicting_endpoint_marks_source_incomplete(monkeypa
     assert outcome['errors'] > 0
     assert any(collection['status'] == 'parse_error' for collection in outcome['collections'])
     assert PRODUCT_URL.removesuffix('.html') + '.ajax' in requested
+
+
+def test_configured_circle_skips_excluded_children_before_detail_fetch(monkeypatch):
+    kids_url = ORIGIN + '/kids-snowsuit.html'
+    requested = []
+
+    def handler(request):
+        requested.append(str(request.url))
+        assert request.url.path in {'/sale/', '/snow/'}
+        return httpx.Response(200, text=(
+            f'<link rel="canonical" href="{request.url}"><div id="ls-product-results">'
+            f'<div class="prod-card" data-product-id="60540291" data-url="{kids_url}">'
+            f'<div class="title"><a href="{kids_url}">Kids Paimio Jacket 2026</a></div>'
+            '<div class="product_brand">Reima</div><div class="price">'
+            '<span class="slashed">C$200.00</span>C$100.00</div></div></div>'
+        ))
+
+    store = next(store for store in STORES if store.name == 'The Circle Whistler')
+    outcomes = {}
+    async def run():
+        async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+            return await scraper.scrape_store(store, client, delay=0, outcomes=outcomes)
+
+    deals = asyncio.run(run())
+    assert deals == []
+    assert outcomes[store.name]['errors'] == 0
+    assert outcomes[store.name].get('product_pages', 0) == 0
+    assert requested == [ORIGIN + '/sale/', ORIGIN + '/snow/']

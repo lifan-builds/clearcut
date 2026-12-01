@@ -12,7 +12,12 @@ from datetime import UTC, datetime
 from urllib.parse import urlparse
 
 import httpx
-from deal_common.http import DEFAULT_HEADERS, fetch_listing, fetch_products
+from deal_common.http import (
+    DEFAULT_HEADERS,
+    ShopifyPacer,
+    fetch_listing,
+    fetch_products,
+)
 from deal_common.models import Product
 from deal_common.offers import (
     is_addon_variant,
@@ -44,7 +49,7 @@ log = logging.getLogger(__name__)
 # Per-domain semaphore to rate-limit concurrent requests
 _semaphores: dict[str, asyncio.Semaphore] = {}
 MAX_CONCURRENT_PER_DOMAIN = 1
-STORE_TIMEOUT_SECONDS = 900.0
+STORE_TIMEOUT_SECONDS = 1800.0
 
 
 
@@ -275,6 +280,7 @@ async def scrape_store(
     delay: float = 1.0,
     max_pages: int = 10,
     outcomes: dict | None = None,
+    pacer: ShopifyPacer | None = None,
 ) -> list[AggregatedDeal]:
     """Scrape a single store using HTTP + parser and return AggregatedDeals."""
     sem = _get_semaphore(store.domain)
@@ -286,8 +292,21 @@ async def scrape_store(
         log.warning("No parser for %s (type=%s), skipping", store.name, store.parser_type)
         return []
 
-    products = await fetch_products(store, parser, client, semaphore=sem, delay=delay,
-                                    max_pages=max_pages, outcome=outcome)
+    store_delay = min(delay, 0.5) if (delay > 0 and store.parser_type == "thecircle") else delay
+
+    def _include_product(product: Product) -> bool:
+        name = clean_product_name(product.name, product.url)
+        if not name:
+            return False
+        description = f"{name} {product.product_type or ''} {product.brand or ''}"
+        return not exclusion_reason(description, product.url)
+
+    products = await fetch_products(
+        store, parser, client, semaphore=sem, delay=store_delay,
+        max_pages=max_pages, outcome=outcome,
+        include_product=_include_product if parser.requires_product_pages else None,
+        pacer=pacer if store.parser_type == "shopify" else None,
+    )
     deals = list({d.url: d for d in _products_to_deals(products, store.name)}.values())
     for deal in deals:
         deal.currency = store.currency
@@ -336,17 +355,19 @@ async def scrape_all(
 
     all_deals: list[AggregatedDeal] = []
     http_limit = asyncio.Semaphore(4)
-    shopify_limit = asyncio.Semaphore(1)
+    shopify_limit = asyncio.Semaphore(16)
+    shopify_pacer = ShopifyPacer(global_gap=delay) if delay > 0 else None
     browser_limit = asyncio.Semaphore(3)
 
     async def bounded_http(store, client):
+        if store.parser_type == "shopify":
+            async with shopify_limit:
+                return await asyncio.wait_for(
+                    scrape_store(store, client, delay=delay, max_pages=max_pages,
+                                 outcomes=outcomes, pacer=shopify_pacer),
+                    timeout=STORE_TIMEOUT_SECONDS,
+                )
         async with http_limit:
-            if store.parser_type == "shopify":
-                async with shopify_limit:
-                    return await asyncio.wait_for(
-                        scrape_store(store, client, delay=delay, max_pages=max_pages, outcomes=outcomes),
-                        timeout=STORE_TIMEOUT_SECONDS,
-                    )
             return await asyncio.wait_for(
                 scrape_store(store, client, delay=delay, max_pages=max_pages, outcomes=outcomes),
                 timeout=STORE_TIMEOUT_SECONDS,
@@ -371,7 +392,7 @@ async def scrape_all(
             results = await asyncio.gather(*(bounded_http(store, client) for store in http_stores), return_exceptions=True)
             for store, result in zip(http_stores, results):
                 if isinstance(result, Exception):
-                    log.error("[%s] Scrape failed: %s", store.name, result)
+                    log.error("[%s] Scrape failed: %r", store.name, result)
                     if outcomes is not None:
                         outcomes.setdefault(store.name, {"errors": 0, "pages": 0})["errors"] += 1
                     result = []
@@ -380,11 +401,12 @@ async def scrape_all(
                     log.warning("[%s] Returned zero deals without HTTP errors; retrying once", store.name)
                     try:
                         result = await asyncio.wait_for(
-                            scrape_store(store, client, delay=delay, max_pages=max_pages, outcomes=outcomes),
+                            scrape_store(store, client, delay=delay, max_pages=max_pages,
+                                         outcomes=outcomes, pacer=shopify_pacer),
                             timeout=STORE_TIMEOUT_SECONDS,
                         )
                     except (TimeoutError, httpx.HTTPError, ValueError, RuntimeError, OSError) as exc:
-                        log.error("[%s] Retry failed: %s", store.name, exc)
+                        log.error("[%s] Retry failed: %r", store.name, exc)
                         result = []
                 log.info("[%s] Completed: %d deals after filtering", store.name, len(result))
                 collected.extend(result)

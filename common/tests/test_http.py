@@ -5,7 +5,7 @@ import asyncio
 import httpx
 import pytest
 from deal_common.config import RetailerConfig
-from deal_common.http import fetch_products
+from deal_common.http import ShopifyPacer, fetch_listing, fetch_products
 from deal_common.parsers.common import clean_product_name, parse_price
 from deal_common.parsers.shopify import ShopifyParser
 
@@ -124,3 +124,130 @@ def test_persistent_429_aborts_remaining_collections_on_same_store(verify_curren
     assert len(requests) == 4
     assert [c["status"] for c in outcome["collections"]] == [first_status, "rate_limited", "rate_limited"]
     assert outcome["errors"] == 3
+
+
+def test_shopify_session_warmup_and_xhr_headers_when_delay_positive(monkeypatch):
+    import deal_common.http as http_mod
+
+    async def no_sleep(_):
+        pass
+
+    monkeypatch.setattr(http_mod.asyncio, "sleep", no_sleep)
+    seen = []
+
+    def handle(request):
+        seen.append((request.url.path, dict(request.headers)))
+        if request.url.path.endswith("/products.json"):
+            return httpx.Response(200, json={"products": []})
+        return httpx.Response(200, text="<html>storefront</html>", headers={"Set-Cookie": "_shopify_essential=ok; Path=/"})
+
+    async def run():
+        store = RetailerConfig(
+            "Shop",
+            "example.com",
+            ["https://example.com/collections/skis", "https://example.com/collections/boots"],
+        )
+        async with httpx.AsyncClient(transport=httpx.MockTransport(handle)) as client:
+            await fetch_products(store, ShopifyParser(), client, semaphore=asyncio.Semaphore(1), delay=1.0)
+
+    asyncio.run(run())
+    assert [path for path, _ in seen] == [
+        "/collections/skis",
+        "/collections/skis/products.json",
+        "/collections/boots/products.json",
+    ]
+    assert "application/json" in seen[1][1]["accept"]
+    assert seen[1][1]["referer"] == "https://example.com/collections/skis"
+    assert seen[1][1]["x-requested-with"] == "XMLHttpRequest"
+
+
+def test_verify_shopify_currency_caches_per_market():
+    seen = []
+
+    def handle(request):
+        seen.append(str(request.url))
+        if request.url.path.endswith("/products.json"):
+            return httpx.Response(200, json={"products": []})
+        return httpx.Response(200, text='Shopify.currency = {"active":"USD"};')
+
+    async def run():
+        outcome = {"errors": 0, "pages": 0}
+        store = RetailerConfig(
+            "Shop",
+            "example.com",
+            [
+                "https://example.com/collections/skis?currency=USD",
+                "https://example.com/collections/boots?currency=USD",
+                "https://example.com/en-us/collections/poles?currency=USD",
+            ],
+            verify_shopify_currency=True,
+        )
+        async with httpx.AsyncClient(transport=httpx.MockTransport(handle)) as client:
+            await fetch_products(store, ShopifyParser(), client, semaphore=asyncio.Semaphore(1), delay=0, outcome=outcome)
+        return outcome
+
+    outcome = asyncio.run(run())
+    assert outcome["errors"] == 0
+    assert [c["observed_currency"] for c in outcome["collections"]] == ["USD", "USD", "USD"]
+    # Two HTML checks (default prefix + /en-us prefix), three JSON fetches.
+    assert seen == [
+        "https://example.com/collections/skis?currency=USD",
+        "https://example.com/collections/skis/products.json?limit=250&page=1&currency=USD",
+        "https://example.com/collections/boots/products.json?limit=250&page=1&currency=USD",
+        "https://example.com/en-us/collections/poles?currency=USD",
+        "https://example.com/en-us/collections/poles/products.json?limit=250&page=1&currency=USD",
+    ]
+
+
+def test_retry_after_60_caps_total_retry_wait_budget(monkeypatch):
+    import deal_common.http as http_mod
+
+    sleeps = []
+
+    async def record_sleep(seconds):
+        sleeps.append(seconds)
+
+    monkeypatch.setattr(http_mod.asyncio, "sleep", record_sleep)
+    attempts = 0
+
+    def handle(_request):
+        nonlocal attempts
+        attempts += 1
+        return httpx.Response(429, headers={"Retry-After": "60"})
+
+    async def run():
+        async with httpx.AsyncClient(transport=httpx.MockTransport(handle)) as client:
+            with pytest.raises(httpx.HTTPStatusError):
+                await fetch_listing(client, "https://example.com/products.json", 0)
+
+    asyncio.run(run())
+    assert attempts == 2
+    retry_sleeps = [s for s in sleeps if s > 0]
+    assert len(retry_sleeps) == 1
+    assert 60 <= retry_sleeps[0] <= 65
+
+
+def test_shopify_pacer_enforces_domain_gap_without_blocking_other_domains():
+    import time
+
+    async def run():
+        pacer = ShopifyPacer(global_gap=0.01, domain_json_gap=0.08)
+        events = []
+        t0 = time.monotonic()
+
+        async def fetch_two(domain):
+            await pacer.wait_turn(domain, is_json_feed=True)
+            events.append((domain, 1, time.monotonic() - t0))
+            await pacer.wait_turn(domain, is_json_feed=True)
+            events.append((domain, 2, time.monotonic() - t0))
+
+        await asyncio.gather(fetch_two("a.example"), fetch_two("b.example"))
+        return events
+
+    events = asyncio.run(run())
+    # Both domains complete page 1 before either waits out its domain cooldown.
+    assert {e[:2] for e in events[:2]} == {("a.example", 1), ("b.example", 1)}
+    a_times = [t for d, _, t in events if d == "a.example"]
+    b_times = [t for d, _, t in events if d == "b.example"]
+    assert a_times[1] - a_times[0] >= 0.075
+    assert b_times[1] - b_times[0] >= 0.075

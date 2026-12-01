@@ -104,12 +104,12 @@ STORES: list[StoreConfig] = [
     StoreConfig(
         "Colorado Discount Skis", "coloradodiscountskis.com",
         scrape_urls=[
+            "https://www.coloradodiscountskis.com/store/Atomic_2027.html",
             "https://www.coloradodiscountskis.com/store/Atomic_2026.html",
             "https://www.coloradodiscountskis.com/store/Atomic_2025.html",
-            "https://www.coloradodiscountskis.com/store/Atomic_2024.html",
+            "https://www.coloradodiscountskis.com/store/Head_2027.html",
             "https://www.coloradodiscountskis.com/store/Head_2026.html",
             "https://www.coloradodiscountskis.com/store/Head_2025.html",
-            "https://www.coloradodiscountskis.com/store/Head_2024.html",
             "https://www.coloradodiscountskis.com/store/Salomon_2026.html",
             "https://www.coloradodiscountskis.com/store/Salomon_2025.html",
             "https://www.coloradodiscountskis.com/store/Salomon_2024.html",
@@ -359,7 +359,7 @@ STORES: list[StoreConfig] = [
         "The Startingate", "shopstartingate.com",
         scrape_urls=[
             "https://shopstartingate.com/collections/skis-bindings",
-            "https://shopstartingate.com/collections/ski-boots",
+            "https://shopstartingate.com/collections/boots",
             "https://shopstartingate.com/collections/ski-bindings",
         ],
         verify_shopify_currency=True,
