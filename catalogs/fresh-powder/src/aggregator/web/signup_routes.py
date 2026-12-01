@@ -139,7 +139,15 @@ def unsubscribe_signature(email: str, secret: str) -> str:
 async def unsubscribe(request: Request, email: str = "", sig: str = ""):
     secret = os.environ.get("SECRET_KEY", "")
     clean_email = email.strip().lower()
-    if not secret or not clean_email or not sig or not hmac.compare_digest(unsubscribe_signature(clean_email, secret), sig):
+    if (
+        not secret
+        or not clean_email
+        or not sig
+        or not hmac.compare_digest(
+            unsubscribe_signature(clean_email, secret).encode("utf-8"),
+            sig.encode("utf-8"),
+        )
+    ):
         return signup_error(request, "Invalid or expired unsubscribe link.", 422, removal=True)
     if request.method != "POST":
         return templates.TemplateResponse(

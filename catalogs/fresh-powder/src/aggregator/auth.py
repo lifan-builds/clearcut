@@ -83,7 +83,7 @@ async def require_invite(request: Request) -> str | None:
     """
     admin_key = get_admin_key()
     cookie_key = request.cookies.get("admin_key") or ""
-    if admin_key and secrets.compare_digest(cookie_key, admin_key):
+    if admin_key and secrets.compare_digest(cookie_key.encode("utf-8"), admin_key.encode("utf-8")):
         return "admin"
 
     # JWT session cookie

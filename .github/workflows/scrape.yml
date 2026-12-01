@@ -96,6 +96,8 @@ jobs:
           RESEND_API_KEY: ${{ secrets.RESEND_API_KEY }}
           ALERT_FROM_EMAIL: ${{ secrets.ALERT_FROM_EMAIL }}
           SECRET_KEY: ${{ secrets.SECRET_KEY }}
+          TURSO_URL: ${{ secrets.TURSO_URL }}
           TURSO_DATABASE_URL: ${{ secrets.TURSO_DATABASE_URL }}
           TURSO_AUTH_TOKEN: ${{ secrets.TURSO_AUTH_TOKEN }}
+          TURSO_DIRECT_CONNECTION: "1"
         run: python scripts/send_deal_alerts.py --deals-db catalogs/fresh-powder/data/deals.db

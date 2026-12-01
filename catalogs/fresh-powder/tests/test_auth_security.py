@@ -85,3 +85,13 @@ def test_duplicate_waitlist_signup_closes_transaction(auth_store):
     assert not auth_db._get_conn().in_transaction
     with sqlite3.connect(auth_store, timeout=0) as conn:
         conn.execute("INSERT INTO waitlist VALUES ('other@example.com', 'today')")
+
+
+def test_non_ascii_admin_cookie_rejected_without_type_error(monkeypatch):
+    from types import SimpleNamespace
+
+    from aggregator.auth import require_invite
+
+    monkeypatch.setenv("ADMIN_KEY", "local-admin")
+    request = SimpleNamespace(cookies={"admin_key": "☃-invalid"})
+    assert asyncio.run(require_invite(request)) is None

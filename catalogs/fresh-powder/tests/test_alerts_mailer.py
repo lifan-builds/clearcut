@@ -174,3 +174,40 @@ def test_legacy_sent_urls_are_preserved(alert_db):
     result = mailer.send_alerts(deals_db, **MAIL_CONFIG)
     assert result == {"status": "no_new_rare_deals", "candidates": 0, "sent": 0}
     assert deals_db.read_bytes() == snapshot
+
+
+@pytest.mark.parametrize("sig", ["é", "☃-non-ascii-sig", "bad\u00a0sig"])
+def test_unsubscribe_rejects_non_ascii_signature_without_500(alert_db, sig):
+    _, conn = alert_db
+    with TestClient(create_app(enable_lifespan=False)) as client:
+        assert client.post("/alerts/signup", data={"email": "rider@example.com"}).status_code == 200
+        params = {"email": "rider@example.com", "sig": sig}
+        assert client.get("/alerts/unsubscribe", params=params).status_code == 422
+        assert client.post("/alerts/unsubscribe", params=params).status_code == 422
+    assert conn.execute("SELECT email FROM deal_alert_signups").fetchall() == [("rider@example.com",)]
+
+
+def test_scrape_workflow_alert_env_and_turso_resolution(monkeypatch):
+    workflow = (ROOT / ".github/workflows/scrape.yml").read_text()
+    publish_idx = workflow.index("gh release edit latest-data --repo lifan-builds/clearcut-data --notes")
+    verify_idx = workflow.index("python scripts/verify_live_snapshot.py scrape-report.json")
+    alerts_idx = workflow.index("name: Send rare-deal alerts when configured")
+    assert publish_idx < verify_idx < alerts_idx
+
+    alert_step = workflow[alerts_idx:]
+    assert "TURSO_URL: ${{ secrets.TURSO_URL }}" in alert_step
+    assert "TURSO_DATABASE_URL: ${{ secrets.TURSO_DATABASE_URL }}" in alert_step
+    assert "TURSO_AUTH_TOKEN: ${{ secrets.TURSO_AUTH_TOKEN }}" in alert_step
+    assert 'TURSO_DIRECT_CONNECTION: "1"' in alert_step
+
+    auth_db_path = ROOT / "catalogs/fresh-powder/src/aggregator/auth_db.py"
+    for env, expected in (
+        ({"TURSO_URL": "libsql://primary.turso.io", "TURSO_DATABASE_URL": ""}, "libsql://primary.turso.io"),
+        ({"TURSO_URL": "", "TURSO_DATABASE_URL": "libsql://fallback.turso.io"}, "libsql://fallback.turso.io"),
+    ):
+        for key, value in env.items():
+            monkeypatch.setenv(key, value)
+        mod_spec = importlib.util.spec_from_file_location("_auth_db_env_check", auth_db_path)
+        mod = importlib.util.module_from_spec(mod_spec)
+        mod_spec.loader.exec_module(mod)
+        assert mod.TURSO_URL == expected
