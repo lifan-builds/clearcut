@@ -5,7 +5,12 @@ import asyncio
 import httpx
 import pytest
 from deal_common.config import RetailerConfig
-from deal_common.http import ShopifyPacer, fetch_listing, fetch_products
+from deal_common.http import (
+    SHOPIFY_USER_AGENT,
+    ShopifyPacer,
+    fetch_listing,
+    fetch_products,
+)
 from deal_common.parsers.common import clean_product_name, parse_price
 from deal_common.parsers.shopify import ShopifyParser
 
@@ -126,7 +131,7 @@ def test_persistent_429_aborts_remaining_collections_on_same_store(verify_curren
     assert outcome["errors"] == 3
 
 
-def test_shopify_session_warmup_and_xhr_headers_when_delay_positive(monkeypatch):
+def test_shopify_session_warmup_and_honest_headers_when_delay_positive(monkeypatch):
     import deal_common.http as http_mod
 
     async def no_sleep(_):
@@ -156,9 +161,54 @@ def test_shopify_session_warmup_and_xhr_headers_when_delay_positive(monkeypatch)
         "/collections/skis/products.json",
         "/collections/boots/products.json",
     ]
+    assert seen[0][1]["user-agent"] == SHOPIFY_USER_AGENT
+    assert seen[1][1]["user-agent"] == SHOPIFY_USER_AGENT
     assert "application/json" in seen[1][1]["accept"]
     assert seen[1][1]["referer"] == "https://example.com/collections/skis"
-    assert seen[1][1]["x-requested-with"] == "XMLHttpRequest"
+    assert "sec-fetch-mode" not in seen[1][1]
+    assert "x-requested-with" not in seen[1][1]
+
+
+def test_shopify_warmup_429_does_not_retry_or_abort_json_collections(monkeypatch):
+    import deal_common.http as http_mod
+
+    async def no_sleep(_):
+        pass
+
+    monkeypatch.setattr(http_mod.asyncio, "sleep", no_sleep)
+    seen = []
+
+    def handle(request):
+        seen.append(request.url.path)
+        if not request.url.path.endswith("/products.json"):
+            return httpx.Response(429, headers={"Retry-After": "60"})
+        return httpx.Response(200, json={"products": [{
+            "title": "Ultralight Tent", "handle": "ultralight-tent",
+            "variants": [{"id": 1, "price": "200", "compare_at_price": "400", "available": True}],
+        }]})
+
+    async def run():
+        outcome = {"errors": 0, "pages": 0}
+        store = RetailerConfig(
+            "Camp Shop",
+            "example.com",
+            ["https://example.com/collections/tents", "https://example.com/collections/packs"],
+        )
+        async with httpx.AsyncClient(transport=httpx.MockTransport(handle)) as client:
+            products = await fetch_products(
+                store, ShopifyParser(), client, semaphore=asyncio.Semaphore(1), delay=1.0, outcome=outcome
+            )
+        return products, outcome
+
+    products, outcome = asyncio.run(run())
+    assert len(products) == 2
+    assert outcome["errors"] == 0
+    assert [c["status"] for c in outcome["collections"]] == ["complete", "complete"]
+    assert seen == [
+        "/collections/tents",
+        "/collections/tents/products.json",
+        "/collections/packs/products.json",
+    ]
 
 
 def test_verify_shopify_currency_caches_per_market():

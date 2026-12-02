@@ -10,7 +10,12 @@ from urllib.parse import parse_qs, urlencode, urlsplit, urlunsplit
 import httpx
 
 from deal_common.catalog.refresh import safe_url
-from deal_common.http import DEFAULT_HEADERS, fetch_listing
+from deal_common.http import (
+    DEFAULT_HEADERS,
+    SHOPIFY_HTML_HEADERS,
+    SHOPIFY_USER_AGENT,
+    fetch_listing,
+)
 from deal_common.parsers.beaver import detail_data as beaver_data
 from deal_common.parsers.bikecloset import (
     API as BIKECLOSET_API,
@@ -114,12 +119,17 @@ async def audit_sample(cards: list[dict], allowed_domains: dict[str, str], *, de
 
     currencies = {}
     blocked = set()
+    shopify_json_headers = {
+        "User-Agent": SHOPIFY_USER_AGENT,
+        "Accept": "application/json, text/javascript, */*; q=0.01",
+        "Accept-Language": "en-US,en;q=0.9",
+    }
     async with httpx.AsyncClient(headers=DEFAULT_HEADERS, timeout=20, transport=transport,
                                  follow_redirects=False) as client:
-        async def fetch(url):
+        async def fetch(url, *, headers: dict[str, str] | None = None):
             if not within_window(datetime.now(UTC)):
                 raise TimeoutError("Audit observation window expired")
-            return await fetch_listing(client, url, delay)
+            return await fetch_listing(client, url, delay, headers=headers)
 
         for card in cards:
             offer = card["offer"]
@@ -164,19 +174,19 @@ async def audit_sample(cards: list[dict], allowed_domains: dict[str, str], *, de
                     row.update(validate_taylor_product(card, taylor_data(response.text, offer["url"])))
                 else:
                     if origin not in currencies:
-                        response = await fetch(currency_url)
+                        response = await fetch(currency_url, headers=shopify_json_headers)
                         currencies[origin] = response.json().get("currency")
                     if currencies[origin] != card.get("currency", "USD"):
                         record({**row, "status": "inconclusive", "reason": "Presentment currency not confirmed"})
                         continue
-                    response = await fetch(endpoint)
+                    response = await fetch(endpoint, headers=shopify_json_headers)
                     raw = response.json()
                     if not isinstance(raw, dict):
                         raise TypeError("Malformed product")
                     row["response_sha256"] = hashlib.sha256(response.content).hexdigest()
                     row.update(validate_product(card, raw, currencies[origin]))
                     if parts.hostname in {"beavertools.com", "racycles.com"}:
-                        page = await fetch(offer["url"])
+                        page = await fetch(offer["url"], headers=SHOPIFY_HTML_HEADERS)
                         detail = (validate_beaver_product(card, beaver_data(page.text, offer["url"]))
                                   if parts.hostname == "beavertools.com"
                                   else validate_racycles_product(card, racycles_data(page.text, offer["url"], raw)))

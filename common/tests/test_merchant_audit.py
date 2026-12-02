@@ -211,3 +211,21 @@ def test_backwards_clock_does_not_reopen_the_observation_window(monkeypatch):
                                        transport=httpx.MockTransport(handler)))
     assert calls == ['/cart.js']
     assert all(r['status'] == 'inconclusive' and not r['within_audit_window'] for r in results)
+
+
+def test_shopify_audit_uses_non_browser_user_agent():
+    from deal_common.http import SHOPIFY_USER_AGENT
+
+    user_agents = []
+
+    def handler(request):
+        user_agents.append((request.url.path, request.headers.get("user-agent")))
+        return httpx.Response(200, json={"currency": "USD"} if request.url.path == "/cart.js" else raw())
+
+    results = asyncio.run(audit_sample([card()], {"Shop": "shop.example"}, delay=0,
+                                       transport=httpx.MockTransport(handler)))
+    assert results[0]["status"] == "match"
+    assert user_agents == [
+        ("/cart.js", SHOPIFY_USER_AGENT),
+        ("/products/drill.js", SHOPIFY_USER_AGENT),
+    ]

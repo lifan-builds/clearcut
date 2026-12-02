@@ -32,6 +32,15 @@ DEFAULT_HEADERS = {
     "Accept-Language": "en-US,en;q=0.9",
 }
 
+# Shopify's Cloudflare edge flags Python OpenSSL clients that spoof a Chrome UA
+# with immediate 429s; use an honest non-browser client header for Shopify feeds.
+SHOPIFY_USER_AGENT = "Clearcut/1.0 (+https://clifan.com)"
+SHOPIFY_HTML_HEADERS = {
+    "User-Agent": SHOPIFY_USER_AGENT,
+    "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+    "Accept-Language": "en-US,en;q=0.9",
+}
+
 SHOPIFY_DOMAIN_JSON_GAP = 35.0
 MAX_RETRY_WAIT_SECONDS = 75.0
 
@@ -84,12 +93,10 @@ class ShopifyPacer:
 
 def _shopify_json_headers(referer: str) -> dict[str, str]:
     return {
+        "User-Agent": SHOPIFY_USER_AGENT,
         "Accept": "application/json, text/javascript, */*; q=0.01",
+        "Accept-Language": "en-US,en;q=0.9",
         "Referer": referer,
-        "X-Requested-With": "XMLHttpRequest",
-        "Sec-Fetch-Dest": "empty",
-        "Sec-Fetch-Mode": "cors",
-        "Sec-Fetch-Site": "same-origin",
     }
 
 
@@ -103,7 +110,8 @@ def _shopify_market_key(url: str) -> tuple[str, str, str]:
 async def fetch_listing(client: httpx.AsyncClient, url: str, delay: float,
                         *, follow_redirects: bool | None = None,
                         headers: dict[str, str] | None = None,
-                        max_retry_wait: float = MAX_RETRY_WAIT_SECONDS) -> httpx.Response:
+                        max_retry_wait: float = MAX_RETRY_WAIT_SECONDS,
+                        max_attempts: int = 4) -> httpx.Response:
     """Pace every request, including collection boundaries; retry temporary failures."""
     options: dict = {}
     if follow_redirects is not None:
@@ -111,11 +119,12 @@ async def fetch_listing(client: httpx.AsyncClient, url: str, delay: float,
     if headers is not None:
         options["headers"] = headers
     total_retry_wait = 0.0
-    for attempt in range(4):
+    attempts = max(1, max_attempts)
+    for attempt in range(attempts):
         await asyncio.sleep(max(delay, 0))
         try:
             response = await client.get(url, **options)
-            if response.status_code not in {429, 500, 502, 503, 504} or attempt == 3:
+            if response.status_code not in {429, 500, 502, 503, 504} or attempt == attempts - 1:
                 response.raise_for_status()
                 return response
             retry_after = response.headers.get("Retry-After", "")
@@ -138,7 +147,7 @@ async def fetch_listing(client: httpx.AsyncClient, url: str, delay: float,
             total_retry_wait += wait_seconds
             await asyncio.sleep(wait_seconds)
         except httpx.TransportError:
-            if attempt == 3:
+            if attempt == attempts - 1:
                 raise
             await asyncio.sleep(2 ** (attempt + 2))
     raise RuntimeError("Unreachable retry state")
@@ -147,6 +156,7 @@ async def fetch_listing(client: httpx.AsyncClient, url: str, delay: float,
 async def _fetch_verified(client: httpx.AsyncClient, url: str, domain: str, delay: float,
                           *, semaphore: asyncio.Semaphore, label: str,
                           follow_redirects: bool | None = None,
+                          headers: dict[str, str] | None = None,
                           pacer: ShopifyPacer | None = None) -> httpx.Response:
     target = urlsplit(url)
     if (target.scheme != "https" or target.hostname != domain
@@ -155,9 +165,9 @@ async def _fetch_verified(client: httpx.AsyncClient, url: str, domain: str, dela
     async with semaphore:
         if pacer is not None and delay > 0:
             await pacer.wait_turn(domain, is_json_feed=False)
-            resp = await fetch_listing(client, url, 0.0, follow_redirects=follow_redirects)
+            resp = await fetch_listing(client, url, 0.0, follow_redirects=follow_redirects, headers=headers)
         else:
-            resp = await fetch_listing(client, url, delay, follow_redirects=follow_redirects)
+            resp = await fetch_listing(client, url, delay, follow_redirects=follow_redirects, headers=headers)
     if urlsplit(str(resp.url)).hostname != domain:
         raise ValueError(f"Product {label} redirected off source")
     return resp
@@ -198,9 +208,9 @@ async def fetch_products(store: RetailerConfig, parser: BaseParser, client: http
                     async with semaphore:
                         if active_pacer is not None:
                             await active_pacer.wait_turn(store.domain, is_json_feed=False)
-                            storefront = await fetch_listing(client, url, 0.0)
+                            storefront = await fetch_listing(client, url, 0.0, headers=SHOPIFY_HTML_HEADERS)
                         else:
-                            storefront = await fetch_listing(client, url, delay)
+                            storefront = await fetch_listing(client, url, delay, headers=SHOPIFY_HTML_HEADERS)
                     session_warmed = True
                     match = re.search(r"Shopify\.currency\s*=\s*(\{[^;]+?\})\s*;", storefront.text)
                     observed = json.loads(match.group(1)).get("active") if match else None
@@ -221,24 +231,16 @@ async def fetch_products(store: RetailerConfig, parser: BaseParser, client: http
                     outcome["errors"] += 1
                     continue
         elif store.parser_type == "shopify" and not session_warmed and delay > 0:
+            session_warmed = True
             try:
                 async with semaphore:
                     if active_pacer is not None:
                         await active_pacer.wait_turn(store.domain, is_json_feed=False)
-                        await fetch_listing(client, url, 0.0)
+                        await fetch_listing(client, url, 0.0, headers=SHOPIFY_HTML_HEADERS, max_attempts=1)
                     else:
-                        await fetch_listing(client, url, delay)
-                session_warmed = True
-            except httpx.HTTPStatusError as exc:
-                if exc.response.status_code == 429:
-                    domain_rate_limited = True
-                    if active_pacer is not None:
-                        active_pacer.backoff_domain(store.domain, 65.0)
-                    collection.update(status="http_error", http_status=429)
-                    outcome["errors"] += 1
-                    continue
-            except httpx.HTTPError:
-                pass
+                        await fetch_listing(client, url, delay, headers=SHOPIFY_HTML_HEADERS, max_attempts=1)
+            except httpx.HTTPError as exc:
+                log.warning("[%s] Skipping Shopify session warmup: %s", store.name, exc)
 
         if store.parser_type == "shopify" and hasattr(parser, "get_api_url"):
             current_url: str | None = parser.get_api_url(url, limit=store.shopify_products_limit)
@@ -296,16 +298,23 @@ async def fetch_products(store: RetailerConfig, parser: BaseParser, client: http
                             continue
                         if len(details_seen) >= max_product_pages:
                             raise ValueError("Product detail page budget exhausted")
+                        detail_headers = SHOPIFY_HTML_HEADERS if store.parser_type == "shopify" else None
                         detail = await _fetch_verified(client, product.url, store.domain, delay,
                                                        semaphore=semaphore, label="detail",
-                                                       pacer=active_pacer)
+                                                       headers=detail_headers, pacer=active_pacer)
                         details_seen.add(product.url)
                         outcome["product_pages"] = outcome.get("product_pages", 0) + 1
                         evidence_url = parser.get_product_evidence_url(detail.text, product.url)
                         if evidence_url:
+                            evidence_headers = (
+                                _shopify_json_headers(product.url)
+                                if store.parser_type == "shopify"
+                                else None
+                            )
                             evidence = await _fetch_verified(client, evidence_url, store.domain, delay,
                                                              semaphore=semaphore, label="evidence",
-                                                             follow_redirects=False, pacer=active_pacer)
+                                                             follow_redirects=False,
+                                                             headers=evidence_headers, pacer=active_pacer)
                             outcome["evidence_requests"] = outcome.get("evidence_requests", 0) + 1
                             resolved.extend(parser.parse_product_evidence(detail.text, product.url, evidence.text))
                         else:
