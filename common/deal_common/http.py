@@ -43,10 +43,10 @@ SHOPIFY_HTML_HEADERS = {
 
 SHOPIFY_DOMAIN_JSON_GAP = 35.0
 SHOPIFY_ADAPTIVE_DOMAIN_JSON_GAP = 65.0
-SHOPIFY_ADAPTIVE_GLOBAL_JSON_GAP = 6.0
-SHOPIFY_IP_GLOBAL_JSON_GAP = 12.0
+SHOPIFY_ADAPTIVE_GLOBAL_JSON_GAP = 4.0
+SHOPIFY_IP_COOLDOWN_SECONDS = 30.0
 MAX_RETRY_WAIT_SECONDS = 75.0
-SHOPIFY_JSON_RETRY_WAIT_SECONDS = 195.0
+SHOPIFY_JSON_RETRY_WAIT_SECONDS = 135.0
 
 
 class ShopifyPacer:
@@ -62,6 +62,7 @@ class ShopifyPacer:
         self._domain_next: dict[str, float] = {}
         self._domain_last_json: dict[str, float] = {}
         self._rate_limited_domains: set[str] = set()
+        self._ip_cooldown_applied = False
 
     def _domain_ready_at(self, domain: str) -> float:
         ready = self._domain_next.get(domain, 0.0)
@@ -120,17 +121,13 @@ class ShopifyPacer:
             if self.domain_json_gap > 0:
                 self.domain_json_gap = max(self.domain_json_gap, SHOPIFY_ADAPTIVE_DOMAIN_JSON_GAP)
             if self.global_gap > 0:
-                target_global = (
-                    SHOPIFY_IP_GLOBAL_JSON_GAP
-                    if len(self._rate_limited_domains) >= 2
-                    else SHOPIFY_ADAPTIVE_GLOBAL_JSON_GAP
-                )
-                self.global_json_gap = max(self.global_json_gap, target_global)
+                self.global_json_gap = max(self.global_json_gap, SHOPIFY_ADAPTIVE_GLOBAL_JSON_GAP)
             wait = max(seconds, self.domain_json_gap)
-            if len(self._rate_limited_domains) >= 2:
+            if not self._ip_cooldown_applied and len(self._rate_limited_domains) >= 2:
                 # Multiple distinct Shopify domains returning 429 indicates an IP-level
-                # limit; pause all JSON feeds so the shared window can drain cleanly.
-                self._global_json_next = max(self._global_json_next, now + wait)
+                # burst limit; apply a single bounded cooldown without starving healthy stores.
+                self._ip_cooldown_applied = True
+                self._global_json_next = max(self._global_json_next, now + SHOPIFY_IP_COOLDOWN_SECONDS)
             else:
                 self._global_json_next = max(self._global_json_next, now + self.global_json_gap)
         else:

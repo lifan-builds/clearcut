@@ -350,12 +350,12 @@ def test_shopify_pacer_adapts_on_429_and_survives_two_60s_windows(monkeypatch):
     assert outcome["errors"] == 0
     assert json_attempts == 3
     assert pacer.domain_json_gap >= 65.0
-    assert pacer.global_json_gap >= 6.0
+    assert pacer.global_json_gap >= 4.0
     # Other domain's next ready time retroactively extended by the escalated domain gap.
     assert pacer._domain_ready_at("other.example") >= 1065.0
 
 
-def test_shopify_pacer_pauses_all_json_feeds_when_multiple_domains_hit_429(monkeypatch):
+def test_shopify_pacer_applies_single_bounded_global_cooldown_on_multi_domain_429(monkeypatch):
     import deal_common.http as http_mod
 
     now = [2000.0]
@@ -369,12 +369,15 @@ def test_shopify_pacer_pauses_all_json_feeds_when_multiple_domains_hit_429(monke
     async def run():
         pacer = ShopifyPacer(global_gap=1.5, domain_json_gap=35.0)
         pacer.note_rate_limit("a.example", 60.0, is_json_feed=True)
-        assert pacer.global_json_gap == 6.0
+        assert pacer.global_json_gap == 4.0
         pacer.note_rate_limit("b.example", 60.0, is_json_feed=True)
-        assert pacer.global_json_gap == 12.0
-        assert pacer._global_json_next >= 2065.0
+        assert pacer._global_json_next == 2030.0
         await pacer.wait_turn("c.example", is_json_feed=True)
-        return now[0]
+        first_ready = now[0]
+        # Subsequent 429s must not repeatedly push out the global pause and starve healthy stores.
+        pacer.note_rate_limit("d.example", 60.0, is_json_feed=True)
+        assert pacer._global_json_next <= first_ready + 4.0
+        return first_ready
 
     finished_at = asyncio.run(run())
-    assert finished_at >= 2065.0
+    assert finished_at >= 2030.0
