@@ -44,6 +44,7 @@ SHOPIFY_HTML_HEADERS = {
 SHOPIFY_DOMAIN_JSON_GAP = 35.0
 SHOPIFY_ADAPTIVE_DOMAIN_JSON_GAP = 65.0
 SHOPIFY_ADAPTIVE_GLOBAL_JSON_GAP = 6.0
+SHOPIFY_IP_GLOBAL_JSON_GAP = 12.0
 MAX_RETRY_WAIT_SECONDS = 75.0
 SHOPIFY_JSON_RETRY_WAIT_SECONDS = 195.0
 
@@ -60,6 +61,7 @@ class ShopifyPacer:
         self._global_json_next = 0.0
         self._domain_next: dict[str, float] = {}
         self._domain_last_json: dict[str, float] = {}
+        self._rate_limited_domains: set[str] = set()
 
     def _domain_ready_at(self, domain: str) -> float:
         ready = self._domain_next.get(domain, 0.0)
@@ -71,20 +73,20 @@ class ShopifyPacer:
     async def wait_turn(self, domain: str, *, is_json_feed: bool) -> None:
         while True:
             if is_json_feed:
-                remaining = self._domain_ready_at(domain) - time.monotonic()
+                remaining = max(self._domain_ready_at(domain), self._global_json_next) - time.monotonic()
                 if remaining > 0:
                     await asyncio.sleep(remaining)
                     continue
             async with self._global_lock:
                 if is_json_feed:
-                    remaining = self._domain_ready_at(domain) - time.monotonic()
+                    remaining = max(self._domain_ready_at(domain), self._global_json_next) - time.monotonic()
                     if remaining > 0:
                         pass
                     else:
-                        global_wait = max(self._global_next, self._global_json_next) - time.monotonic()
+                        global_wait = self._global_next - time.monotonic()
                         if global_wait > 0:
                             await asyncio.sleep(global_wait)
-                        remaining = self._domain_ready_at(domain) - time.monotonic()
+                        remaining = max(self._domain_ready_at(domain), self._global_json_next) - time.monotonic()
                         if remaining > 0:
                             pass
                         else:
@@ -114,12 +116,23 @@ class ShopifyPacer:
     def note_rate_limit(self, domain: str, seconds: float, *, is_json_feed: bool) -> None:
         now = time.monotonic()
         if is_json_feed:
+            self._rate_limited_domains.add(domain)
             if self.domain_json_gap > 0:
                 self.domain_json_gap = max(self.domain_json_gap, SHOPIFY_ADAPTIVE_DOMAIN_JSON_GAP)
             if self.global_gap > 0:
-                self.global_json_gap = max(self.global_json_gap, SHOPIFY_ADAPTIVE_GLOBAL_JSON_GAP)
-            self._global_json_next = max(self._global_json_next, now + self.global_json_gap)
+                target_global = (
+                    SHOPIFY_IP_GLOBAL_JSON_GAP
+                    if len(self._rate_limited_domains) >= 2
+                    else SHOPIFY_ADAPTIVE_GLOBAL_JSON_GAP
+                )
+                self.global_json_gap = max(self.global_json_gap, target_global)
             wait = max(seconds, self.domain_json_gap)
+            if len(self._rate_limited_domains) >= 2:
+                # Multiple distinct Shopify domains returning 429 indicates an IP-level
+                # limit; pause all JSON feeds so the shared window can drain cleanly.
+                self._global_json_next = max(self._global_json_next, now + wait)
+            else:
+                self._global_json_next = max(self._global_json_next, now + self.global_json_gap)
         else:
             wait = seconds
         self.backoff_domain(domain, wait)
