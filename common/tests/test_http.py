@@ -301,3 +301,55 @@ def test_shopify_pacer_enforces_domain_gap_without_blocking_other_domains():
     b_times = [t for d, _, t in events if d == "b.example"]
     assert a_times[1] - a_times[0] >= 0.075
     assert b_times[1] - b_times[0] >= 0.075
+
+
+def test_shopify_pacer_adapts_on_429_and_survives_two_60s_windows(monkeypatch):
+    import deal_common.http as http_mod
+
+    now = [1000.0]
+
+    async def fake_sleep(seconds):
+        now[0] += max(0.0, seconds)
+
+    monkeypatch.setattr(http_mod.asyncio, "sleep", fake_sleep)
+    monkeypatch.setattr(http_mod.time, "monotonic", lambda: now[0])
+
+    json_attempts = 0
+
+    def handle(request):
+        nonlocal json_attempts
+        if not request.url.path.endswith("/products.json"):
+            return httpx.Response(200, text="<html>ok</html>")
+        json_attempts += 1
+        if json_attempts <= 2:
+            return httpx.Response(429, headers={"Retry-After": "60"})
+        return httpx.Response(200, json={"products": [{
+            "title": "Cordless Saw", "handle": "cordless-saw",
+            "variants": [{"id": 1, "price": "150", "compare_at_price": "300", "available": True}],
+        }]})
+
+    async def run():
+        pacer = ShopifyPacer(global_gap=1.5, domain_json_gap=35.0)
+        # Simulate another domain already finishing page 1 at t=1000 before the 429 hits.
+        await pacer.wait_turn("other.example", is_json_feed=True)
+        outcome = {"errors": 0, "pages": 0}
+        store = RetailerConfig(
+            "Tool Shop",
+            "tools.example",
+            ["https://tools.example/collections/saws"],
+        )
+        async with httpx.AsyncClient(transport=httpx.MockTransport(handle)) as client:
+            products = await fetch_products(
+                store, ShopifyParser(), client, semaphore=asyncio.Semaphore(1),
+                delay=1.5, outcome=outcome, pacer=pacer,
+            )
+        return products, outcome, pacer
+
+    products, outcome, pacer = asyncio.run(run())
+    assert len(products) == 1
+    assert outcome["errors"] == 0
+    assert json_attempts == 3
+    assert pacer.domain_json_gap >= 65.0
+    assert pacer.global_json_gap >= 6.0
+    # Other domain's next ready time retroactively extended by the escalated domain gap.
+    assert pacer._domain_ready_at("other.example") >= 1065.0

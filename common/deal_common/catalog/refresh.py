@@ -121,7 +121,7 @@ async def refresh(catalog: Catalog, path: Path, *, max_pages: int = 30,
                             include_product=lambda product: catalog.classify(product) is not None,
                             pacer=pacer,
                         ),
-                        timeout=1800.0,
+                        timeout=2400.0,
                     )
                 except TimeoutError:
                     products = []

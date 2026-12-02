@@ -9,7 +9,7 @@ import logging
 import random
 import re
 import time
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime
 from email.utils import parsedate_to_datetime
 from urllib.parse import parse_qsl, urlsplit
@@ -42,7 +42,10 @@ SHOPIFY_HTML_HEADERS = {
 }
 
 SHOPIFY_DOMAIN_JSON_GAP = 35.0
+SHOPIFY_ADAPTIVE_DOMAIN_JSON_GAP = 65.0
+SHOPIFY_ADAPTIVE_GLOBAL_JSON_GAP = 6.0
 MAX_RETRY_WAIT_SECONDS = 75.0
+SHOPIFY_JSON_RETRY_WAIT_SECONDS = 195.0
 
 
 class ShopifyPacer:
@@ -50,31 +53,49 @@ class ShopifyPacer:
 
     def __init__(self, *, global_gap: float = 1.5, domain_json_gap: float = SHOPIFY_DOMAIN_JSON_GAP):
         self.global_gap = max(0.0, global_gap)
+        self.global_json_gap = self.global_gap
         self.domain_json_gap = max(0.0, domain_json_gap)
         self._global_lock = asyncio.Lock()
         self._global_next = 0.0
+        self._global_json_next = 0.0
         self._domain_next: dict[str, float] = {}
+        self._domain_last_json: dict[str, float] = {}
+
+    def _domain_ready_at(self, domain: str) -> float:
+        ready = self._domain_next.get(domain, 0.0)
+        last = self._domain_last_json.get(domain)
+        if last is not None and self.domain_json_gap > 0:
+            ready = max(ready, last + self.domain_json_gap)
+        return ready
 
     async def wait_turn(self, domain: str, *, is_json_feed: bool) -> None:
         while True:
-            if is_json_feed and self.domain_json_gap > 0:
-                remaining = self._domain_next.get(domain, 0.0) - time.monotonic()
+            if is_json_feed:
+                remaining = self._domain_ready_at(domain) - time.monotonic()
                 if remaining > 0:
                     await asyncio.sleep(remaining)
                     continue
             async with self._global_lock:
-                if is_json_feed and self.domain_json_gap > 0:
-                    remaining = self._domain_next.get(domain, 0.0) - time.monotonic()
+                if is_json_feed:
+                    remaining = self._domain_ready_at(domain) - time.monotonic()
                     if remaining > 0:
                         pass
                     else:
-                        global_wait = self._global_next - time.monotonic()
+                        global_wait = max(self._global_next, self._global_json_next) - time.monotonic()
                         if global_wait > 0:
                             await asyncio.sleep(global_wait)
-                        now = time.monotonic()
-                        self._global_next = now + self.global_gap
-                        self._domain_next[domain] = now + self.domain_json_gap
-                        return
+                        remaining = self._domain_ready_at(domain) - time.monotonic()
+                        if remaining > 0:
+                            pass
+                        else:
+                            now = time.monotonic()
+                            self._global_next = now + self.global_gap
+                            self._global_json_next = now + self.global_json_gap
+                            self._domain_last_json[domain] = now
+                            self._domain_next[domain] = max(
+                                self._domain_next.get(domain, 0.0), now + self.domain_json_gap
+                            )
+                            return
                 else:
                     global_wait = self._global_next - time.monotonic()
                     if global_wait > 0:
@@ -89,6 +110,19 @@ class ShopifyPacer:
             until = time.monotonic() + seconds
             if until > self._domain_next.get(domain, 0.0):
                 self._domain_next[domain] = until
+
+    def note_rate_limit(self, domain: str, seconds: float, *, is_json_feed: bool) -> None:
+        now = time.monotonic()
+        if is_json_feed:
+            if self.domain_json_gap > 0:
+                self.domain_json_gap = max(self.domain_json_gap, SHOPIFY_ADAPTIVE_DOMAIN_JSON_GAP)
+            if self.global_gap > 0:
+                self.global_json_gap = max(self.global_json_gap, SHOPIFY_ADAPTIVE_GLOBAL_JSON_GAP)
+            self._global_json_next = max(self._global_json_next, now + self.global_json_gap)
+            wait = max(seconds, self.domain_json_gap)
+        else:
+            wait = seconds
+        self.backoff_domain(domain, wait)
 
 
 def _shopify_json_headers(referer: str) -> dict[str, str]:
@@ -111,7 +145,9 @@ async def fetch_listing(client: httpx.AsyncClient, url: str, delay: float,
                         *, follow_redirects: bool | None = None,
                         headers: dict[str, str] | None = None,
                         max_retry_wait: float = MAX_RETRY_WAIT_SECONDS,
-                        max_attempts: int = 4) -> httpx.Response:
+                        max_attempts: int = 4,
+                        on_rate_limit: Callable[[float], None] | None = None,
+                        before_retry: Callable[[], Awaitable[None]] | None = None) -> httpx.Response:
     """Pace every request, including collection boundaries; retry temporary failures."""
     options: dict = {}
     if follow_redirects is not None:
@@ -145,7 +181,14 @@ async def fetch_listing(client: httpx.AsyncClient, url: str, delay: float,
             if wait_seconds > 0 and total_retry_wait + wait_seconds > max_retry_wait:
                 response.raise_for_status()
             total_retry_wait += wait_seconds
-            await asyncio.sleep(wait_seconds)
+            if response.status_code == 429 and on_rate_limit is not None:
+                on_rate_limit(wait_seconds)
+            if before_retry is not None:
+                if response.status_code != 429:
+                    await asyncio.sleep(wait_seconds)
+                await before_retry()
+            else:
+                await asyncio.sleep(wait_seconds)
         except httpx.TransportError:
             if attempt == attempts - 1:
                 raise
@@ -261,7 +304,19 @@ async def fetch_products(store: RetailerConfig, parser: BaseParser, client: http
                     req_headers = _shopify_json_headers(url) if is_json_feed else None
                     if active_pacer is not None:
                         await active_pacer.wait_turn(store.domain, is_json_feed=is_json_feed)
-                        resp = await fetch_listing(client, current_url, 0.0, headers=req_headers)
+                        resp = await fetch_listing(
+                            client,
+                            current_url,
+                            0.0,
+                            headers=req_headers,
+                            max_retry_wait=SHOPIFY_JSON_RETRY_WAIT_SECONDS if is_json_feed else MAX_RETRY_WAIT_SECONDS,
+                            on_rate_limit=lambda wait, d=store.domain, jf=is_json_feed: active_pacer.note_rate_limit(
+                                d, wait, is_json_feed=jf
+                            ),
+                            before_retry=lambda d=store.domain, jf=is_json_feed: active_pacer.wait_turn(
+                                d, is_json_feed=jf
+                            ),
+                        )
                     else:
                         listing_delay = max(delay, 6.0) if (is_json_feed and json_pages >= 1 and delay > 0) else delay
                         resp = await fetch_listing(client, current_url, listing_delay, headers=req_headers)
