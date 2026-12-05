@@ -25,7 +25,6 @@ admin_create_codes_limiter = SlidingWindowRateLimiter(
 
 
 async def _require_admin(request: Request) -> bool:
-    """Return True if the request is from an admin."""
     session = await require_invite(request)
     return session == "admin"
 

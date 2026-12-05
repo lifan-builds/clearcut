@@ -231,7 +231,6 @@ def prefix_brand_from_url(name: str | None, url: str) -> str:
 
 
 def _parse_raw_products(raw: list[dict], base_url: str) -> list[Product]:
-    """Convert raw JS-extracted dicts to Product instances, filtering invalid."""
     products: list[Product] = []
     for item in raw:
         url = (item.get("url") or "").strip()
@@ -278,7 +277,6 @@ async def _random_delay(base: float = 1.0, jitter: float = 2.0) -> None:
 
 
 async def _try_next_page(page: Page, next_selector: str | None) -> bool:
-    """Attempt to navigate to the next page. Returns True if navigation happened."""
     if next_selector == "":
         return False
     for selector in (next_selector or "").split(","):
@@ -363,7 +361,6 @@ async def scrape_with_browser(
     delay: float = 2.0,
     outcome: dict | None = None,
 ) -> list[Product]:
-    """Scrape product listings using a headless Chromium browser."""
     outcome = outcome if outcome is not None else {"errors": 0, "pages": 0}
     config = STORE_CONFIGS.get(store_type)
     if config is None:

@@ -54,16 +54,11 @@ AUTH_SCHEMA = [
     )""",
 ]
 
-# ---------------------------------------------------------------------------
-# Connection management
-# ---------------------------------------------------------------------------
-
 _conn = None
 _sync_enabled = False
 
 
 def _get_conn():
-    """Return a reusable database connection (created on first call)."""
     global _conn, _sync_enabled
     if _conn is not None:
         return _conn
@@ -113,12 +108,7 @@ def _sync():
         _conn.sync()
 
 
-# ---------------------------------------------------------------------------
-# Init
-# ---------------------------------------------------------------------------
-
 async def init_auth_db() -> None:
-    """Initialize the auth schema and migrate invite usage counts."""
     conn = _get_conn()
     conn.execute("BEGIN IMMEDIATE")
     try:
@@ -139,12 +129,7 @@ async def init_auth_db() -> None:
     _sync()
 
 
-# ---------------------------------------------------------------------------
-# Invite codes
-# ---------------------------------------------------------------------------
-
 async def create_invite_codes(codes: list[str], max_uses: int = 5) -> int:
-    """Insert invite codes. Returns count created."""
     now = datetime.now(UTC).replace(tzinfo=None).isoformat()
     conn = _get_conn()
     created = 0
@@ -165,7 +150,6 @@ async def create_invite_codes(codes: list[str], max_uses: int = 5) -> int:
 
 
 async def redeem_invite_code(code: str) -> bool:
-    """Consume one use of an invite code with uses remaining."""
     conn = _get_conn()
     redeemed = conn.execute(
         "UPDATE invite_codes SET uses = uses + 1 WHERE code = ? AND uses < max_uses",
@@ -177,7 +161,6 @@ async def redeem_invite_code(code: str) -> bool:
 
 
 async def list_invite_codes() -> list[dict]:
-    """Return all invite codes with usage counts."""
     conn = _get_conn()
     rows = conn.execute(
         "SELECT code, created_at, max_uses, uses FROM invite_codes ORDER BY created_at"
@@ -188,10 +171,6 @@ async def list_invite_codes() -> list[dict]:
     ]
 
 
-# ---------------------------------------------------------------------------
-# Events / analytics
-# ---------------------------------------------------------------------------
-
 async def log_event(
     event_type: str,
     session: str | None = None,
@@ -201,7 +180,6 @@ async def log_event(
     category: str | None = None,
     metadata: str | None = None,
 ) -> None:
-    """Log a user event (page view, click, filter, etc.)."""
     now = datetime.now(UTC).replace(tzinfo=None).isoformat()
     conn = _get_conn()
     conn.execute(
@@ -214,7 +192,6 @@ async def log_event(
 
 
 async def get_click_stats(days: int = 7) -> dict:
-    """Get click-through statistics for the admin dashboard."""
     cutoff = (datetime.now(UTC).replace(tzinfo=None) - timedelta(days=days)).isoformat()
     conn = _get_conn()
 
@@ -320,12 +297,7 @@ async def get_click_stats(days: int = 7) -> dict:
     }
 
 
-# ---------------------------------------------------------------------------
-# Waitlist
-# ---------------------------------------------------------------------------
-
 async def add_to_waitlist(email: str) -> bool:
-    """Add an email to the waitlist. Returns True if added, False if already present."""
     now = datetime.now(UTC).replace(tzinfo=None).isoformat()
     conn = _get_conn()
     added = conn.execute(
@@ -338,7 +310,6 @@ async def add_to_waitlist(email: str) -> bool:
 
 
 async def list_waitlist() -> list[dict]:
-    """Return all waitlist emails."""
     conn = _get_conn()
     rows = conn.execute(
         "SELECT email, created_at FROM waitlist ORDER BY created_at DESC"

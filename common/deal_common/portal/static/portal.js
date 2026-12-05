@@ -126,7 +126,6 @@
     card.addEventListener("focusin", () => setActive(idx));
   });
 
-  // My Gear Locker
   const LOCKER_KEY = "clearcut-locker";
   const dialog = document.getElementById("locker-dialog");
   const openBtn = document.getElementById("locker-open");

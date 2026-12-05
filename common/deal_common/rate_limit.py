@@ -18,7 +18,6 @@ class SlidingWindowRateLimiter:
         self._lock = Lock()
 
     def allow(self, key: str, limit: int) -> bool:
-        """Return True if the request should be allowed."""
         now = monotonic()
         cutoff = now - self.window_seconds
         with self._lock:
@@ -31,13 +30,11 @@ class SlidingWindowRateLimiter:
             return True
 
     def clear(self) -> None:
-        """Reset all tracked request history."""
         with self._lock:
             self._buckets.clear()
 
 
 def client_key(request: Request, scope: str) -> str:
-    """Build a stable limiter key from the client IP and route scope."""
     forwarded = request.headers.get("x-forwarded-for", "")
     if forwarded:
         client_ip = forwarded.split(",", 1)[0].strip()

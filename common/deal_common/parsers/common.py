@@ -53,7 +53,6 @@ def parse_price(text: str) -> float | None:
 
 
 def product_slug_words(url: str) -> list[str]:
-    """Return normalized words from a product URL slug."""
     if not url:
         return []
     path = unquote(urlparse(url).path)
@@ -62,7 +61,6 @@ def product_slug_words(url: str) -> list[str]:
 
 
 def product_name_from_url(url: str) -> str | None:
-    """Build a readable product name from a product URL slug."""
     words = product_slug_words(url)
     return " ".join(words).title() if words else None
 

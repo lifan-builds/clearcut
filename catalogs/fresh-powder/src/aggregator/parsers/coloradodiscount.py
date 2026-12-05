@@ -72,7 +72,6 @@ class ColoradoDiscountParser(BaseParser):
         if not name:
             return None
 
-        # Product URL
         if titled_link and titled_link.get("href"):
             url = urljoin(page_url, titled_link["href"])
         else:

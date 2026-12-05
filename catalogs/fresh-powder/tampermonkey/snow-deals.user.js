@@ -15,10 +15,6 @@
 (function () {
   "use strict";
 
-  // ---------------------------------------------------------------------------
-  // Shared styles
-  // ---------------------------------------------------------------------------
-
   GM_addStyle(`
     .deal-badge {
       position: absolute;
@@ -78,10 +74,6 @@
     }
   `);
 
-  // ---------------------------------------------------------------------------
-  // Shared helpers
-  // ---------------------------------------------------------------------------
-
   function parsePrice(text) {
     if (!text) return null;
     const m = text.match(/\$?\s?([\d,]+\.?\d*)/);
@@ -134,10 +126,6 @@
     });
     return { total, onSale, maxDiscount };
   }
-
-  // ---------------------------------------------------------------------------
-  // Site adapter: BlueZone Sports
-  // ---------------------------------------------------------------------------
 
   const BlueZone = {
     getCards() {
@@ -241,10 +229,6 @@
       });
     },
   };
-
-  // ---------------------------------------------------------------------------
-  // Site adapter: Shopify stores (Aspen Ski and Board, etc.)
-  // ---------------------------------------------------------------------------
 
   const Shopify = {
     _apiData: null, // { handle: { title, price, compare, discount } }
@@ -361,7 +345,6 @@
     },
 
     injectToolbarInto(toolbar) {
-      // Boost Commerce sort button or toolbar
       const sortBtn = document.querySelector(".boost-sd__sorting-button");
       if (sortBtn) {
         sortBtn.parentElement.appendChild(toolbar);
@@ -394,20 +377,12 @@
     },
   };
 
-  // ---------------------------------------------------------------------------
-  // Site detection
-  // ---------------------------------------------------------------------------
-
   function detectSite() {
     const host = location.hostname.replace(/^www\./, "");
     if (host.includes("bluezonesports.com")) return BlueZone;
     if (host.includes("aspenskiandboard.com")) return Shopify;
     return null;
   }
-
-  // ---------------------------------------------------------------------------
-  // Sort + Toolbar (shared logic, delegates to site adapter)
-  // ---------------------------------------------------------------------------
 
   let isSorted = false;
   let originalOrder = [];
@@ -499,10 +474,6 @@
       if (grid) grid.parentElement.insertBefore(toolbar, grid);
     }
   }
-
-  // ---------------------------------------------------------------------------
-  // Init
-  // ---------------------------------------------------------------------------
 
   async function init() {
     const site = detectSite();

@@ -14,22 +14,18 @@ from aggregator.config import env_flag
 
 SESSION_COOKIE = "snow_deals_session"
 
-# Paths that don't require authentication
 PUBLIC_PATHS = {"/healthz", "/status","/invite", "/waitlist", "/static", "/admin", "/api/event", "/robots.txt"}
 
 
 def is_public_mode() -> bool:
-    """Return True when invite auth is disabled for public access."""
     return env_flag("PUBLIC_MODE", default=True)
 
 
 def get_admin_key() -> str:
-    """Return the configured admin key, if any."""
     return os.environ.get("ADMIN_KEY", "")
 
 
 def get_secret_key(required: bool = True) -> str:
-    """Return the JWT signing key, optionally enforcing configuration."""
     secret = os.environ.get("SECRET_KEY", "").strip()
     if secret:
         return secret
@@ -41,12 +37,10 @@ def get_secret_key(required: bool = True) -> str:
 
 
 def auth_redirect_path() -> str:
-    """Redirect unauthenticated users to the appropriate landing page."""
     return "/" if is_public_mode() else "/invite"
 
 
 def ensure_auth_config() -> None:
-    """Validate auth-related configuration during app startup."""
     get_secret_key(required=not is_public_mode())
 
 
@@ -57,7 +51,6 @@ def _is_public(path: str) -> bool:
 
 
 def create_session_token(invite_code: str) -> str:
-    """Create a signed JWT containing the invite code."""
     from datetime import datetime
     secret_key = get_secret_key()
     payload = {
@@ -68,7 +61,6 @@ def create_session_token(invite_code: str) -> str:
 
 
 def verify_session_token(token: str) -> str | None:
-    """Verify a JWT session token. Returns the invite code or None."""
     try:
         payload = jwt.decode(token, get_secret_key(), algorithms=["HS256"])
         return payload.get("sub")
@@ -86,7 +78,6 @@ async def require_invite(request: Request) -> str | None:
     if admin_key and secrets.compare_digest(cookie_key.encode("utf-8"), admin_key.encode("utf-8")):
         return "admin"
 
-    # JWT session cookie
     token = request.cookies.get(SESSION_COOKIE)
     if token:
         invite_code = verify_session_token(token)
@@ -105,7 +96,6 @@ def set_session_cookie(request: Request, response: Response, name: str, value: s
 
 
 async def auth_middleware(request: Request, call_next):
-    """Middleware that enforces invite-only access unless public mode is enabled."""
     if is_public_mode() or _is_public(request.url.path) or await require_invite(request):
         return await call_next(request)
     return RedirectResponse(url=auth_redirect_path(), status_code=302)

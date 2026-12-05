@@ -36,7 +36,6 @@ STORE_DOMAINS = {s.name: s.domain for s in STORES}
 
 
 async def _build_store_statuses() -> list[dict]:
-    """Build annotated store status list with freshness indicators."""
     statuses = await store_status()
     now = datetime.now(UTC).replace(tzinfo=None)
     for st in statuses:

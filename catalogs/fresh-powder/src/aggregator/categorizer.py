@@ -168,12 +168,10 @@ def category_from_product_type(product_type: str) -> str | None:
 
 
 def _url_path(url: str) -> str:
-    """Extract just the path from a URL, ignoring the domain."""
     return urlparse(url).path if url else ""
 
 
 def is_excluded(name: str, url: str = "") -> bool:
-    """Return True if the product is a non-snow-sport item that should be excluded."""
     # Prepend a space so space-prefixed keywords like " used " match at start of string too
     text = " " + re.sub(r"[-_/]+", " ", f"{name} {_url_path(url)}".lower()) + " "
     if re.search(r'\b(?:shoes?|trunks?|cami|clutch|hand torch|running belt|run belt|run laces|sportswear|cover up|singlet)\b', text):
@@ -247,7 +245,6 @@ def _disambiguate_boot(name: str, url: str = "") -> str:
     if re.search(r"\b(?:nordic|cross country|transnordic|combi)\b", name_lower):
         return 'ski boots'
 
-    # URL clues
     if "snowboard" in url_lower:
         return "snowboard boots"
     if "ski-boot" in url_lower or "ski_boot" in url_lower:
@@ -265,13 +262,11 @@ def _disambiguate_boot(name: str, url: str = "") -> str:
     first_word = parts[0] if parts else ""
     two_words = " ".join(parts[:2]) if len(parts) >= 2 else ""
 
-    # Check brand
     if first_word in SKI_BOOT_BRANDS or two_words in SKI_BOOT_BRANDS:
         return "ski boots"
     if first_word in SNOWBOARD_BOOT_BRANDS or two_words in SNOWBOARD_BOOT_BRANDS:
         return "snowboard boots"
 
-    # Check model names
     words = set(name_lower.split())
     if words & SKI_BOOT_MODEL_NAMES:
         return "ski boots"

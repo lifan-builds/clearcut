@@ -44,7 +44,6 @@ STORES: list[StoreConfig] = [
         tax_free=True, currency="CAD",
     ),
 
-    # Sports Basement — confirmed Shopify
     StoreConfig(
         "Sports Basement", "sportsbasement.com",
         scrape_urls=[
@@ -68,7 +67,6 @@ STORES: list[StoreConfig] = [
         tax_free=True,  # No sales tax + free shipping
     ),
 
-    # BlueZone — has working BS4 parser
     StoreConfig(
         "BlueZone Sports", "bluezonesports.com",
         scrape_urls=[
@@ -78,7 +76,6 @@ STORES: list[StoreConfig] = [
         parser_type="bluezone",
     ),
 
-    # BS4 HTML parsers
     StoreConfig(
         "Alpine Shop VT", "alpineshopvt.com",
         scrape_urls=[
@@ -132,7 +129,6 @@ STORES: list[StoreConfig] = [
         parser_type="coloradodiscount",
     ),
 
-    # Structured Shopify feeds
     StoreConfig(
         "Evo", "evo.com",
         scrape_urls=[
@@ -214,7 +210,6 @@ STORES: list[StoreConfig] = [
         parser_type="shopify",
     ),
 
-    # BigCommerce — browser-based
     StoreConfig(
         "Peter Glenn", "peterglenn.com",
         scrape_urls=[
@@ -226,7 +221,6 @@ STORES: list[StoreConfig] = [
         use_browser=True,
     ),
 
-    # WooCommerce — BS4 HTML parser
     StoreConfig(
         "Sacred Ride", "sacredride.ca",
         scrape_urls=[
@@ -243,7 +237,6 @@ STORES: list[StoreConfig] = [
         tax_free=True, currency="CAD",
     ),
 
-    # Shopify — The Ski Monster
     StoreConfig(
         "The Ski Monster", "theskimonster.com",
         scrape_urls=[
@@ -278,7 +271,6 @@ STORES: list[StoreConfig] = [
         use_browser=False,
     ),
 
-    # New Shopify stores
     StoreConfig(
         "Comor Sports", "comorsports.com",
         scrape_urls=[
@@ -425,10 +417,6 @@ STORES: list[StoreConfig] = [
 ]
 
 
-# ---------------------------------------------------------------------------
-# Category keywords — used by categorizer.py to classify products
-# ---------------------------------------------------------------------------
-
 # Ordered list of (category, keywords) — checked top-to-bottom, first match wins.
 # Specific compound terms (e.g. "ski boot") must come BEFORE broad terms (e.g. "ski").
 CATEGORY_RULES: list[tuple[str, list[str]]] = [
@@ -436,11 +424,9 @@ CATEGORY_RULES: list[tuple[str, list[str]]] = [
     ("accessories", ["ski bag", "snowboard bag", "board bag", "ski case",
                      "roller bag", "gear bag", "boot bag", "ski sleeve",
                      "ski sack", "board sack", "ski roller", "ski tote"]),
-    # Ski boots — specific keywords first
     ("ski boots", ["ski boot", "ski boots", "cross country boot",
                    "touring boot", "alpine boot",
                    "mach sport"]),
-    # Snowboard boots — specific keywords
     ("snowboard boots", ["snowboard boot", "snowboard boots"]),
     ("winter boots", ["winter boot", "winter boots", "snow boot", "snow boots"]),
     # Generic boot — needs further disambiguation via brand/model fallback
@@ -620,7 +606,6 @@ BOOT_MODEL_NAMES: set[str] = {
     # Snowboard boot models
     "limelight", "highshot", "lasso", "maysis", "swath", "kita", "insano", "orton",
 }
-# Ski boot model names — for disambiguation
 SKI_BOOT_MODEL_NAMES: set[str] = {
     "cochise", "mach1", "hawx", "speedmachine", "s/pro",
     "sportmachine", "promachine", "cabrio", "shadow", "nexo",
@@ -629,7 +614,6 @@ SKI_BOOT_MODEL_NAMES: set[str] = {
     "veloce", "recon", "lupo",
     "select",
 }
-# Snowboard boot model names — for disambiguation
 SNOWBOARD_BOOT_MODEL_NAMES: set[str] = {
     # Burton
     "limelight", "highshot", "lasso", "maysis", "swath", "kita", "insano", "orton",
@@ -651,19 +635,16 @@ SNOWBOARD_BOOT_MODEL_NAMES: set[str] = {
 }
 
 # Multi-word model names — checked via substring match on lowered name
-# Format: (phrase, category)
 MULTI_WORD_MODEL_NAMES: list[tuple[str, str]] = [
     # Verified model-only titles from Ski Essentials; require the manufacturer.
     ("rossignol hero athlete mogul", "skis"),
     ("lange rs j 65", "ski boots"),
     ("lange world cup rs zsoft", "ski boots"),
-    # Skis
     ("black pearl", "skis"),
     ("santa ana", "skis"),
     ("wild belle", "skis"),
     ("pick your line", "snowboards"),
     ("il moro", "ski boots"),    # Full Tilt Il Moro boot
-    # Snowboards
     ("huck knife", "snowboards"),
     ("skate banana", "snowboards"),
     ("evil twin", "snowboards"),
@@ -698,17 +679,14 @@ MULTI_WORD_MODEL_NAMES: list[tuple[str, str]] = [
     ("no drama", "snowboards"),
     ("oh yeah", "snowboards"),
     ("twin sister", "snowboards"),
-    # Boots
     ("s/pro alpha", "ski boots"),
     ("s/pro hv", "ski boots"),
     ("cabrio lv", "ski boots"),
-    # Bindings
     ("carbon supermatic", "bindings"),
     ("lt supermatic", "bindings"),
     ("lightning supermatic", "bindings"),
     ("step-on", "bindings"),
     ("re:flex", "bindings"),
-    # Goggles
     ("low bridge", "goggles"),
     ("bonus lens", "goggles"),
     ("squad photochromic", "goggles"),
@@ -737,13 +715,11 @@ MULTI_WORD_MODEL_NAMES: list[tuple[str, str]] = [
     ("metal machine", "snowboards"),
     ("source pro", "snowboards"),
     ("source fc", "snowboards"),
-    # More ski boots
     ("bcx tour", "ski boots"),
     ("xc comfort", "ski boots"),
     (" hv gw", "ski boots"),
     (" mv gw", "ski boots"),
     (" lv gw", "ski boots"),
-    # More snowboard boots
     ("step on boot", "snowboard boots"),
     ("dual boa", "snowboard boots"),
     ("tm-2", "snowboard boots"),
@@ -759,13 +735,11 @@ MULTI_WORD_MODEL_NAMES: list[tuple[str, str]] = [
     ("sassy beast", "jackets"),
     ("shelter one piece", "jackets"),
     ("shiloh snow", "jackets"),
-    # Snowboard (brand+model combos)
     ("wasteland rocker", "snowboards"),
     ("hps louidf", "snowboards"),
     ("hps takaharu", "snowboards"),
     # Ski + binding package
     ("v-shape v2", "skis"),
-    # Accessories
     ("windstopper face", "accessories"),
     ("cold scarf", "accessories"),
     ("neckwarmer", "accessories"),
@@ -775,11 +749,9 @@ MULTI_WORD_MODEL_NAMES: list[tuple[str, str]] = [
     ("clockwork rig", "goggles"),
     ("reflect lens", "goggles"),
     ("m5s lens", "goggles"),
-    # Bindings
     ("look pivot", "bindings"),
     ("gripwalk 20", "bindings"),
     ("comp 20 ng", "bindings"),
-    # Layers
     ("pile long zip", "layers"),
     ("lana collar", "layers"),
     ("ultraGear quarter", "layers"),
@@ -803,7 +775,6 @@ NOT_HARDGOODS_KEYWORDS: list[str] = [
     "fill double", "double layer",
 ]
 
-# Products matching these patterns are excluded entirely (non-snow-sport items)
 EXCLUDE_KEYWORDS: list[str] = [
     " grill ", " fire pit ", " tailgating ", " skirt ", " dress ",
     " trail short ", " tank ", " carpenter ", " saucony ",
@@ -817,14 +788,12 @@ EXCLUDE_KEYWORDS: list[str] = [
     # Board sports (non-snow)
     "longboard", "skateboard", "surfboard", "landyachtz", "hawgs wheels",
     "globe ", "surf/skate", "cruiser complete",
-    # Cycling
     "bicycle", "cycling", " bike", "bike rack", "bike shoe", "bike carrier",
     "mtb ", "gravel bike", "derailleur", "cassette ", "fork mount",
     "stumpjumper", "bontrager ", "cannondale ", "trek fuel",
     "7mesh ", "sugoi ", "pearl izumi ", "shimano ", "evoc ",
     "aspero ", "turbo como", "saris ", "giro regime", "giro rincon",
     "fox ranger", "e-bike",
-    # Running/hiking/outdoor shoes
     "running shoe", "trail shoe", "hiking shoe", "approach shoe",
     "trail runner", "road shoe", "mtn shoe", "mountain shoe",
     "recovery shoe", "recovery flip", "ora recovery",
@@ -841,7 +810,6 @@ EXCLUDE_KEYWORDS: list[str] = [
     "button up shirt", "short sleeve", "short sleeved", "s/s shirt", "ss shirt",
     "sport bra", "sports bra", "agility bra", "empower bra", "boost bra",
     "surf cover up", "surf sleeve", "rash vest",
-    # Swimwear
     "swimsuit", "swim trunk", "bikini", "swim jammer", "cheekini",
     # Casual clothing
     "t-shirt", "tee ", "jersey", "shorts", "polo ", "tank top",
@@ -858,11 +826,9 @@ EXCLUDE_KEYWORDS: list[str] = [
     "purnell ", "indyeva ", "peppermint ", "maloja ",
     "life is good ", "roark ", "rains ", "vessi ", "woodbird ",
     "krimson klover", "super.natural ", "topo designs ", "herschel ",
-    # Sunglasses
     "sunglasses", "sunglass",
     # Hats (non-helmet)
     " cap", "trucker hat", " snapback",
-    # Underwear
     "bn3th ", "boxer brief", "boxer short", "everyday boxer",
     "hipster", "thong", "panty", "panties", "lingerie", "underwear",
     # Non-snow boots (fashion/casual)
@@ -888,11 +854,9 @@ EXCLUDE_KEYWORDS: list[str] = [
     # Other sports
     "soccer", "basketball", "football", "baseball", "tennis ball",
     "fishing rod", "fishing reel", "kneeboard",
-    # Sunscreen
     "sunscreen", "spf30", "spf50",
     # Car racks
     "thule ", "yakima ", "kuat ", "wheel carrier",
-    # Baby/infant
     "baby supporter", "thule baby", "baby synchilla", "bunting suit", "infants'",
     # Non-snow brand-specific products
     "osprey ", "harricana ", "pj salvage",
@@ -906,7 +870,6 @@ EXCLUDE_KEYWORDS: list[str] = [
     "tricycle", "race suit", "training mat",
     "tumbler", "quencher", "keychain", "organizer",
     "whippet attachment", "knob nut",
-    # Used / refurbished / demo gear
     " used ", "pre-owned", "preowned", "refurbished", "refurb ",
     "demo ski", "demo board", "demo boot", "demo binding",
     "previously ridden", "shop worn",

@@ -70,7 +70,6 @@ _PARSER_REGISTRY: dict[str, tuple[str, str]] = {
 
 
 def _get_parser(parser_type: str) -> BaseParser | None:
-    """Return the appropriate parser instance for a given parser type."""
     entry = _PARSER_REGISTRY.get(parser_type)
     if entry is None:
         return None
@@ -88,7 +87,6 @@ _PRICE_PATTERN = re.compile(r'\$[\d,.]+')
 _COLOR_JUNK = re.compile(
     r'\b(Multicolor|Default Title|One Size|One Color)\b,?\s*', re.IGNORECASE
 )
-# Common color names to strip from sizes
 _COLORS = re.compile(
     r'\b(Red|Blue|Green|Black|White|Grey|Gray|Navy|Orange|Yellow|Purple|Pink|Brown|'
     r'Teal|Coral|Sage Green|Black/Black|White/White|Solid \w+)\b/?\.?\s*,?\s*',
@@ -97,7 +95,6 @@ _COLORS = re.compile(
 
 
 def _clean_sizes(sizes_str: str | None) -> str | None:
-    """Clean sizes string by removing prices, colors, and junk values."""
     if not sizes_str:
         return None
     s = _RETAIL_PATTERN.sub('', sizes_str)
@@ -111,7 +108,6 @@ def _clean_sizes(sizes_str: str | None) -> str | None:
     s = _COLOR_JUNK.sub('', s)
     s = _COLORS.sub('', s)
     s = re.sub(r',\s*,', ',', s).strip(' ,')
-    # Truncate overly long sizes
     if len(s) > 120:
         s = s[:117] + '...'
     return s if s else None
@@ -119,8 +115,6 @@ def _clean_sizes(sizes_str: str | None) -> str | None:
 
 @dataclass(frozen=True)
 class StoreScrapeSummary:
-    """Per-store scrape quality counters."""
-
     store: str
     deals: int
     missing_category: int
@@ -135,8 +129,6 @@ class StoreScrapeSummary:
 
 @dataclass(frozen=True)
 class ScrapeReport:
-    """Aggregate scrape quality report for a refresh run."""
-
     configured_stores: int
     stores_with_deals: int
     total_deals: int
@@ -153,7 +145,6 @@ class ScrapeReport:
 
 
 def _is_kids_product(name: str) -> bool:
-    """Return True if the product name indicates kids/junior gear."""
     return exclusion_reason(name) == 'children'
 
 
@@ -282,7 +273,6 @@ async def scrape_store(
     outcomes: dict | None = None,
     pacer: ShopifyPacer | None = None,
 ) -> list[AggregatedDeal]:
-    """Scrape a single store using HTTP + parser and return AggregatedDeals."""
     sem = _get_semaphore(store.domain)
     outcome = outcomes.setdefault(store.name, {"errors": 0, "pages": 0}) if outcomes is not None else {"errors": 0, "pages": 0}
 
@@ -320,7 +310,6 @@ async def scrape_store_browser(
     max_pages: int = 25,
     outcomes: dict | None = None,
 ) -> list[AggregatedDeal]:
-    """Scrape a single store using Playwright headless browser."""
     try:
         from aggregator.browser import scrape_with_browser
     except ImportError as e:
@@ -346,7 +335,6 @@ async def scrape_all(
     max_pages: int = 10,
     outcomes: dict | None = None,
 ) -> list[AggregatedDeal]:
-    """Scrape all configured stores concurrently."""
     stores = stores or STORES
     _semaphores.clear()
 

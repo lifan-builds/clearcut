@@ -102,7 +102,6 @@ MIGRATIONS = [
 
 
 def _deal_db_read_only() -> bool:
-    """Return True when deal data should be opened read-only."""
     return env_flag("DEALS_DB_READ_ONLY") or bool(os.environ.get("VERCEL"))
 
 
@@ -113,7 +112,6 @@ def _sqlite_uri(db_path: Path, mode: str) -> str:
 
 
 def _connect(db_path: Path, *, read_only: bool = False):
-    """Open a SQLite connection, optionally forcing read-only mode."""
     if read_only:
         return aiosqlite.connect(_sqlite_uri(db_path, "ro"), uri=True)
     return aiosqlite.connect(db_path)
@@ -228,7 +226,6 @@ async def repair_deal_categories(db_path: Path) -> int:
 
 
 async def init_db(db_path: Path = DB_PATH) -> None:
-    """Create tables and apply migrations."""
     Path(db_path).parent.mkdir(parents=True, exist_ok=True)
     async with _connect(db_path) as db:
         await db.executescript(SCHEMA + OFFER_SCHEMA)
@@ -242,7 +239,6 @@ async def init_db(db_path: Path = DB_PATH) -> None:
 
 
 async def upsert_deals(deals: list[AggregatedDeal], db_path: Path = DB_PATH) -> int:
-    """Insert or update deals. Returns count of rows affected."""
     from aggregator.categorizer import (
         categorize,
         category_from_product_type,
@@ -332,7 +328,6 @@ async def upsert_deal_reviews(
 
 
 async def count_with_length(db_path: Path = DB_PATH) -> int:
-    """Return count of deals that have length data."""
     cache_key = _readonly_cache_key("count_with_length", db_path)
     if cache_key is not None and cache_key in _READONLY_CACHE:
         return _READONLY_CACHE[cache_key]
@@ -352,7 +347,6 @@ async def count_with_length(db_path: Path = DB_PATH) -> int:
 
 
 async def get_brands(db_path: Path = DB_PATH) -> list[str]:
-    """Return distinct brand names from the brand column, sorted."""
     cache_key = _readonly_cache_key("get_brands", db_path)
     if cache_key is not None and cache_key in _READONLY_CACHE:
         return list(_READONLY_CACHE[cache_key])
@@ -376,7 +370,6 @@ async def get_brands(db_path: Path = DB_PATH) -> list[str]:
 
 
 async def get_category_counts(db_path: Path = DB_PATH) -> dict[str, int]:
-    """Return {category: deal_count} for all non-null categories."""
     cache_key = _readonly_cache_key("get_category_counts", db_path)
     if cache_key is not None and cache_key in _READONLY_CACHE:
         return dict(_READONLY_CACHE[cache_key])
@@ -659,7 +652,6 @@ async def upsert_reviews(reviews: list, db_path: Path = DB_PATH) -> int:
 
 
 async def get_all_reviews(db_path: Path = DB_PATH) -> list[dict]:
-    """Return all reviews from the database."""
     async with _connect(db_path, read_only=_deal_db_read_only()) as db:
         db.row_factory = aiosqlite.Row
         cursor = await db.execute(
@@ -670,7 +662,6 @@ async def get_all_reviews(db_path: Path = DB_PATH) -> list[dict]:
 
 
 async def store_status(db_path: Path = DB_PATH) -> list[dict]:
-    """Return per-store stats: deal count, deals with discounts, last scraped time."""
     async with _connect(db_path, read_only=_deal_db_read_only()) as db:
         db.row_factory = aiosqlite.Row
         cursor = await db.execute("""\

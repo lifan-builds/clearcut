@@ -49,20 +49,16 @@ class TestDB:
             ], db_path)
             assert inserted == 2
 
-            # Query all
             all_deals = await query_deals(db_path=db_path)
             assert len(all_deals) == 2
 
-            # Filter by category
             skis = await query_deals(category="skis", db_path=db_path)
             assert len(skis) == 1
             assert skis[0].name == "Atomic Bent 100"
 
-            # Filter by store
             evo = await query_deals(store="Evo", db_path=db_path)
             assert len(evo) == 1
 
-            # Count only
             count = await query_deals(count_only=True, db_path=db_path)
             assert count == 2
 

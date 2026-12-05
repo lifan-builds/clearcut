@@ -80,8 +80,8 @@ def test_parse_raw_products():
     raw = [
         {"name": "Test Ski", "url": "/product/test", "current_price": 499.99,
          "original_price": 599.99},
-        {"name": "", "url": "/bad", "current_price": 100},  # empty name, should be filtered
-        {"name": "No Price", "url": "/bad2", "current_price": None},  # no price, filtered
+        {"name": "", "url": "/bad", "current_price": 100},
+        {"name": "No Price", "url": "/bad2", "current_price": None},
     ]
     products = _parse_raw_products(raw, "https://example.com")
     assert len(products) == 1

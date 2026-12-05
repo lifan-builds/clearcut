@@ -14,8 +14,6 @@ log = logging.getLogger(__name__)
 
 
 class SacredRideParser(BaseParser):
-    """Parser for sacredride.ca WooCommerce product listing pages."""
-
     def parse_listing_page(self, html: str, page_url: str) -> list[Product]:
         soup = BeautifulSoup(html, "lxml")
         products: list[Product] = []
@@ -41,13 +39,11 @@ class SacredRideParser(BaseParser):
         return None
 
     def _parse_card(self, card: Tag, page_url: str) -> Product | None:
-        # Product URL
         link = card.select_one("a.fusion-rollover-title-link, h4.fusion-rollover-title a, a[href*='/product/']")
         if not link or not link.get("href"):
             return None
         url = urljoin(page_url, link["href"])
 
-        # Product name
         name_el = card.select_one("h4.fusion-rollover-title, h4, h2")
         if not name_el:
             return None
@@ -76,7 +72,6 @@ class SacredRideParser(BaseParser):
             if original_price is not None and current_price is not None and original_price <= current_price:
                 original_price = None
         else:
-            # Not on sale — single price
             price_el = price_scope.select_one("p.price .woocommerce-Price-amount, .price .woocommerce-Price-amount, .woocommerce-Price-amount")
             if price_el:
                 current_price = _parse_price(price_el.get_text(" ", strip=True))
