@@ -108,6 +108,31 @@ def package(slug: str, database: Path, output: Path, public_url: str | None = No
                     {
                         "key": "Cache-Control",
                         "value": "public, max-age=86400, stale-while-revalidate=3600",
+                    },
+                    {
+                        "key": "X-Content-Type-Options",
+                        "value": "nosniff",
+                    },
+                    {
+                        "key": "X-Frame-Options",
+                        "value": "DENY",
+                    },
+                    {
+                        "key": "X-Robots-Tag",
+                        "value": "noai, noimageai",
+                    },
+                    {
+                        "key": "Permissions-Policy",
+                        "value": "camera=(), microphone=(), geolocation=()",
+                    },
+                ],
+            },
+            {
+                "source": "/static/(.*)",
+                "headers": [
+                    {
+                        "key": "Cross-Origin-Resource-Policy",
+                        "value": "same-origin",
                     }
                 ],
             },
@@ -117,7 +142,15 @@ def package(slug: str, database: Path, output: Path, public_url: str | None = No
                     {
                         "key": "Cache-Control",
                         "value": "public, max-age=3600, stale-while-revalidate=3600",
-                    }
+                    },
+                    {
+                        "key": "X-Content-Type-Options",
+                        "value": "nosniff",
+                    },
+                    {
+                        "key": "X-Robots-Tag",
+                        "value": "noai, noimageai",
+                    },
                 ],
             },
         ],

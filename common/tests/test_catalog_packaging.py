@@ -55,10 +55,20 @@ from fastapi.testclient import TestClient
 client = TestClient(app)
 assert 'Fixture Table Saw' in client.get('/').text
 assert 'https://benchdrop.example.com/' in client.get('/sitemap.xml').text
-assert 'Disallow: /\\n' not in client.get('/robots.txt').text
-assert 'X-Robots-Tag' not in client.get('/').headers
+robots_text = client.get('/robots.txt').text
+assert 'User-agent: *\\nDisallow: /\\n' not in robots_text
+assert 'User-agent: GPTBot\\nDisallow: /' in robots_text
+home = client.get('/')
+assert home.headers['X-Robots-Tag'] == 'noai, noimageai'
+assert home.headers['X-Frame-Options'] == 'DENY'
+assert home.headers['Permissions-Policy'] == 'camera=(), microphone=(), geolocation=()'
 assert 'noindex' in client.get('/?q=Fixture').headers['X-Robots-Tag']
-assert client.get('/static/catalog.css').status_code == 200
+assert 'noai' in client.get('/?q=Fixture').headers['X-Robots-Tag']
+css = client.get('/static/catalog.css')
+assert css.status_code == 200
+assert css.headers['Cross-Origin-Resource-Policy'] == 'same-origin'
+terms = client.get('/terms')
+assert terms.status_code == 200 and 'lifan-builds' in terms.text
 assert client.get('/healthz').json()['catalog'] == 'tools'
 import json
 from pathlib import Path

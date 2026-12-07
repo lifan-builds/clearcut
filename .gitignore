@@ -34,4 +34,5 @@ media/
 .local/
 
 .vercel
+.impeccable/
 cloudflare/edge-proxy/.wrangler/

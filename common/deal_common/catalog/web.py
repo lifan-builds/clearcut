@@ -29,6 +29,7 @@ from deal_common.catalog.query import FRESHNESS_HOURS, SORTS, is_fresh, query
 from deal_common.catalog.storage import read_offer_history, read_sources
 from deal_common.feeds import resolve_static_feed_file
 from deal_common.offers import parse_size_list, parse_token_list, size_key
+from deal_common.security import apply_security_headers, render_robots_txt
 
 ASSETS = Path(__file__).parent
 _BARE_TOOL_LABELS = frozenset({"bare tool", "bare-tool", "tool only", "tool-only"})
@@ -189,16 +190,17 @@ def create_app(
     @app.middleware("http")
     async def headers(request, call_next):
         response = await call_next(request)
-        response.headers["X-Content-Type-Options"] = "nosniff"
-        response.headers["Referrer-Policy"] = "strict-origin-when-cross-origin"
-        response.headers["Content-Security-Policy"] = (
-            "default-src 'self'; img-src 'self' https:; style-src 'self'; "
-            "script-src 'self' https://static.cloudflareinsights.com; "
-            "connect-src 'self' https://cloudflareinsights.com; "
-            "object-src 'none'; base-uri 'none'; frame-ancestors 'none'"
+        apply_security_headers(
+            request,
+            response,
+            csp=(
+                "default-src 'self'; img-src 'self' https:; style-src 'self'; "
+                "script-src 'self' https://static.cloudflareinsights.com; "
+                "connect-src 'self' https://cloudflareinsights.com; "
+                "object-src 'none'; base-uri 'none'; frame-ancestors 'none'"
+            ),
+            noindex=not base_url or bool(request.url.query) or request.url.path == "/healthz",
         )
-        if not base_url or request.url.query or request.url.path == "/healthz":
-            response.headers["X-Robots-Tag"] = "noindex, nofollow"
         apply_cdn_cache_headers(request, response)
         return response
 
@@ -387,6 +389,10 @@ def create_app(
         return templates.TemplateResponse(request=request, name="sources.html", context={
             "catalog": catalog, "sources": health, "freshness_hours": FRESHNESS_HOURS})
 
+    @app.get("/terms", response_class=HTMLResponse)
+    def terms(request: Request):
+        return templates.TemplateResponse(request=request, name="terms.html", context={"catalog": catalog})
+
     @app.get("/healthz")
     def health(response: Response):
         response.headers["Cache-Control"] = "no-store"
@@ -395,16 +401,16 @@ def create_app(
     @app.get("/robots.txt", response_class=PlainTextResponse)
     def robots():
         if base_url:
-            return (
-                "User-agent: *\nAllow: /\nDisallow: /*?\nDisallow: /history\nDisallow: /healthz\n"
-                f"Sitemap: {base_url}/sitemap.xml\n"
+            return render_robots_txt(
+                "User-agent: *\nAllow: /\nDisallow: /*?\nDisallow: /history\nDisallow: /healthz",
+                sitemap_url=f"{base_url}/sitemap.xml",
             )
-        return "User-agent: *\nDisallow: /\n"
+        return render_robots_txt("User-agent: *\nDisallow: /")
 
     @app.get("/sitemap.xml")
     def sitemap():
         base = escape(base_url) if base_url else ""
-        entries = "".join(f"<url><loc>{base}{path}</loc></url>" for path in ("/", "/sources", "/feeds")) if base else ""
+        entries = "".join(f"<url><loc>{base}{path}</loc></url>" for path in ("/", "/sources", "/feeds", "/terms")) if base else ""
         return Response('<?xml version="1.0" encoding="UTF-8"?>'
                         '<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">'
                         + entries + '</urlset>', media_type="application/xml")

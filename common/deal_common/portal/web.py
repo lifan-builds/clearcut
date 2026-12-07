@@ -17,6 +17,7 @@ from fastapi.templating import Jinja2Templates
 
 from deal_common.cache_headers import apply_cdn_cache_headers
 from deal_common.portal.definition import PortalCatalog, default_portal_catalogs
+from deal_common.security import apply_security_headers, render_robots_txt
 
 PORTAL_DIR = Path(__file__).parent
 CATALOG_STATIC = PORTAL_DIR.parent / "catalog" / "static"
@@ -45,16 +46,17 @@ def create_portal_app(
     @app.middleware("http")
     async def security_headers(request, call_next):
         response = await call_next(request)
-        response.headers["X-Content-Type-Options"] = "nosniff"
-        response.headers["Referrer-Policy"] = "strict-origin-when-cross-origin"
-        response.headers["Content-Security-Policy"] = (
-            "default-src 'self'; img-src 'self' https:; style-src 'self'; "
-            "script-src 'self' https://static.cloudflareinsights.com; "
-            "connect-src 'self' https://cloudflareinsights.com; "
-            "object-src 'none'; base-uri 'none'; frame-ancestors 'none'"
+        apply_security_headers(
+            request,
+            response,
+            csp=(
+                "default-src 'self'; img-src 'self' https:; style-src 'self'; "
+                "script-src 'self' https://static.cloudflareinsights.com; "
+                "connect-src 'self' https://cloudflareinsights.com; "
+                "object-src 'none'; base-uri 'none'; frame-ancestors 'none'"
+            ),
+            noindex=not base_url or bool(request.url.query) or request.url.path in {"/healthz", "/go"},
         )
-        if not base_url or request.url.query or request.url.path in {"/healthz", "/go"}:
-            response.headers["X-Robots-Tag"] = "noindex, nofollow"
         apply_cdn_cache_headers(request, response)
         return response
 
@@ -120,6 +122,14 @@ def create_portal_app(
         destination = f"{target.url}/{query_str}{target.anchor if params else ''}"
         return RedirectResponse(url=destination, status_code=302, headers={"Cache-Control": "no-store"})
 
+    @app.get("/terms", response_class=HTMLResponse)
+    def terms(request: Request):
+        return templates.TemplateResponse(
+            request=request,
+            name="terms.html",
+            context={"desks": [{"catalog": entry} for entry in entries]},
+        )
+
     @app.get("/healthz")
     def health():
         return Response(
@@ -131,16 +141,19 @@ def create_portal_app(
     @app.get("/robots.txt", response_class=PlainTextResponse)
     def robots():
         if base_url:
-            return f"User-agent: *\nAllow: /\nDisallow: /go\nDisallow: /healthz\nSitemap: {base_url}/sitemap.xml\n"
-        return "User-agent: *\nDisallow: /\n"
+            return render_robots_txt(
+                "User-agent: *\nAllow: /\nDisallow: /go\nDisallow: /healthz",
+                sitemap_url=f"{base_url}/sitemap.xml",
+            )
+        return render_robots_txt("User-agent: *\nDisallow: /")
 
     @app.get("/sitemap.xml")
     def sitemap():
-        loc = f"<url><loc>{escape(base_url)}/</loc></url>" if base_url else ""
+        locs = "".join(f"<url><loc>{escape(base_url)}{path}</loc></url>" for path in ("/", "/terms")) if base_url else ""
         return Response(
             '<?xml version="1.0" encoding="UTF-8"?>'
             '<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">'
-            + loc
+            + locs
             + "</urlset>",
             media_type="application/xml",
         )

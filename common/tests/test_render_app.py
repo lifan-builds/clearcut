@@ -85,6 +85,18 @@ def test_render_multi_host_routes_all_six_hosts(tmp_path, monkeypatch):
     assert 'src="/portal-static/portal.js?v=' in portal.text
     assert 'src="/portal-static/img/snow-card.jpg"' in portal.text
 
+    for host in ("clearcut.clifan.com", "freshpowder.clifan.com", "bigring.clifan.com", "benchdrop.clifan.com"):
+        terms = client.get("/terms", headers={"host": "clearcut-cjt5.onrender.com", "x-forwarded-host": host})
+        assert terms.status_code == 200
+        assert "lifan-builds" in terms.text
+        assert terms.headers["X-Frame-Options"] == "DENY"
+        assert terms.headers["X-Robots-Tag"] == "noai, noimageai"
+        assert terms.headers["Permissions-Policy"] == "camera=(), microphone=(), geolocation=()"
+        robots = client.get("/robots.txt", headers={"host": "clearcut-cjt5.onrender.com", "x-forwarded-host": host})
+        assert robots.status_code == 200
+        assert "User-agent: GPTBot\nDisallow: /" in robots.text
+        assert "User-agent: omgili\nDisallow: /" in robots.text
+
 
 def test_render_multi_host_serves_prebuilt_static_feeds(tmp_path, monkeypatch):
     spec = importlib.util.spec_from_file_location("render_app_feeds_test", ROOT / "render_app.py")

@@ -26,21 +26,36 @@ def test_portal_homepage_assets_and_validated_handoff_redirects(tmp_path):
     for world_name in ("FreshPowder", "Big Ring", "Bench Drop", "Highline", "Tideline"):
         assert world_name in home.text
     assert "default-src 'self'" in home.headers["Content-Security-Policy"]
+    assert home.headers["X-Frame-Options"] == "DENY"
+    assert home.headers["Permissions-Policy"] == "camera=(), microphone=(), geolocation=()"
     assert home.headers["CDN-Cache-Control"] == "public, s-maxage=86400, stale-while-revalidate=3600"
-    assert "X-Robots-Tag" not in home.headers
+    assert home.headers["X-Robots-Tag"] == "noai, noimageai"
+    assert 'href="/terms"' in home.text
 
     cycling_tab = client.get("/?catalog=cycling")
     assert cycling_tab.status_code == 200
     assert "noindex" in cycling_tab.headers["X-Robots-Tag"]
+    assert "noai" in cycling_tab.headers["X-Robots-Tag"]
     assert 'data-active-world="cycling"' in cycling_tab.text
 
-    assert client.get("/portal-static/portal.css").status_code == 200
+    portal_css = client.get("/portal-static/portal.css")
+    assert portal_css.status_code == 200
+    assert portal_css.headers["Cross-Origin-Resource-Policy"] == "same-origin"
     assert client.get("/portal-static/portal.js").status_code == 200
-    assert client.get("/static/fonts/Manrope.ttf").status_code == 200
+    font_resp = client.get("/static/fonts/Manrope.ttf")
+    assert font_resp.status_code == 200
+    assert font_resp.headers["Cross-Origin-Resource-Policy"] == "same-origin"
+    terms = client.get("/terms")
+    assert terms.status_code == 200
+    assert "lifan-builds" in terms.text
+    assert "automated scraping" in terms.text.lower()
     health = client.get("/healthz")
     assert health.json() == {"status": "ready", "service": "clearcut-portal", "catalogs": 5}
     assert "CDN-Cache-Control" not in health.headers
-    assert "Sitemap: https://clearcut.clifan.com/sitemap.xml" in client.get("/robots.txt").text
+    robots_text = client.get("/robots.txt").text
+    assert "Sitemap: https://clearcut.clifan.com/sitemap.xml" in robots_text
+    for bot in ("GPTBot", "ClaudeBot", "CCBot", "Bytespider", "FirecrawlAgent", "JinaBot", "Diffbot", "Google-Extended", "PerplexityBot", "omgili"):
+        assert f"User-agent: {bot}\nDisallow: /" in robots_text
     assert "https://clearcut.clifan.com/" in client.get("/sitemap.xml").text
 
     snow_go = client.get("/go", params={"catalog": "snow", "q": "QST 98", "size": "178", "min_discount": "50"}, follow_redirects=False)

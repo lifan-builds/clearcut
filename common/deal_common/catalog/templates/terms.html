@@ -1,0 +1,24 @@
+{% extends 'base.html' %}
+{% block title %}Terms of Use · {{ catalog.name }}{% endblock %}
+{% block content %}
+<section class="source-page">
+  <a class="back-link" href="/">← Back to {{ catalog.name }} deals</a>
+  <h1>Terms of Use.</h1>
+  <p class="intro">Terms governing access to {{ catalog.name }} and the Clearcut network—including Clearcut, FreshPowder, Big Ring, Bench Drop, Highline, and Tideline.</p>
+  <div class="source-list">
+    <article class="source-card">
+      <h2>Proprietary ownership</h2>
+      <p>The Clearcut, FreshPowder, Big Ring, Bench Drop, Highline, and Tideline web user interfaces, compiled deal datasets, price-history snapshots, static feeds, and ranking rules are proprietary to <strong>lifan-builds</strong>. All rights not expressly granted are reserved.</p>
+    </article>
+    <article class="source-card">
+      <h2>Prohibited automated use &amp; redistribution</h2>
+      <p>Without prior written permission from <strong>lifan-builds</strong>, you may not perform automated scraping, bulk harvesting, AI or machine-learning dataset ingestion, mirroring, framing or iframe embedding, or commercial redistribution of any web UI, dataset, price history, or ranking rule.</p>
+    </article>
+    <article class="source-card">
+      <h2>Personal use &amp; third-party retailers</h2>
+      <p>Individual shoppers may browse {{ catalog.name }} and subscribe to published RSS/JSON price-drop feeds for non-commercial personal use. Product names, imagery, prices, and inventory belong to their respective brands and independent retailers, whose own terms govern purchases off-site.</p>
+    </article>
+  </div>
+  <a class="primary-button" href="/">Back to top deals</a>
+</section>
+{% endblock %}

@@ -10,7 +10,7 @@
   <meta property="og:type" content="website">
   {% if public_url %}<link rel="canonical" href="{{ public_url }}/"><meta property="og:url" content="{{ public_url }}/">{% endif %}
   <meta name="theme-color" content="#0d1721">
-  <link rel="stylesheet" href="{{ url_for('portal_static', path='portal.css').path }}?v=5">
+  <link rel="stylesheet" href="{{ url_for('portal_static', path='portal.css').path }}?v=6">
   <script src="{{ url_for('portal_static', path='portal.js').path }}?v=4" defer></script>
 </head>
 <body id="top" data-active-world="{{ selected_slug }}">
@@ -198,6 +198,7 @@
         {% endfor %}
         <a href="https://clifan.com/clearcut/">Architecture</a>
         <a href="https://github.com/lifan-builds/clearcut">GitHub</a>
+        <a href="/terms">Terms</a>
         <a class="back-top" href="#top">Top<svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><path d="M8 12.5v-9M4.5 7 8 3.5 11.5 7"/></svg></a>
       </nav>
     </div>

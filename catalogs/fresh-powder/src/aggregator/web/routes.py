@@ -13,6 +13,7 @@ from xml.sax.saxutils import escape
 
 import aiosqlite
 from deal_common.feeds import resolve_static_feed_file
+from deal_common.security import render_robots_txt
 from fastapi import APIRouter, HTTPException, Query, Request
 from fastapi.responses import (
     FileResponse,
@@ -324,24 +325,28 @@ async def robots_txt():
     """Serve search-engine crawl rules."""
     if is_public_mode():
         return PlainTextResponse(
-            "User-agent: *\n"
-            "Allow: /\n"
-            "Disallow: /*?\n"
-            "Disallow: /admin\n"
-            "Disallow: /invite\n"
-            "Disallow: /api/\n"
-            "Disallow: /deals\n"
-            "Disallow: /alerts/remove\n"
-            f"Sitemap: {site_url()}/sitemap.xml\n"
+            render_robots_txt(
+                "User-agent: *\n"
+                "Allow: /\n"
+                "Disallow: /*?\n"
+                "Disallow: /admin\n"
+                "Disallow: /invite\n"
+                "Disallow: /api/\n"
+                "Disallow: /deals\n"
+                "Disallow: /alerts/remove",
+                sitemap_url=f"{site_url()}/sitemap.xml",
+            )
         )
     return PlainTextResponse(
-        "User-agent: *\n"
-        "Allow: /$\n"
-        "Allow: /invite\n"
-        "Disallow: /deals\n"
-        "Disallow: /status\n"
-        "Disallow: /admin\n"
-        "Disallow: /api/\n"
+        render_robots_txt(
+            "User-agent: *\n"
+            "Allow: /$\n"
+            "Allow: /invite\n"
+            "Disallow: /deals\n"
+            "Disallow: /status\n"
+            "Disallow: /admin\n"
+            "Disallow: /api/"
+        )
     )
 
 
@@ -493,7 +498,7 @@ async def sitemap():
     if not is_public_mode():
         raise HTTPException(404)
     from aggregator.web.guides import GUIDES
-    paths = ["/", "/alerts", "/feeds", "/status", "/privacy", "/products", "/how-it-works", "/guides", "/about"]
+    paths = ["/", "/alerts", "/feeds", "/status", "/privacy", "/terms", "/products", "/how-it-works", "/guides", "/about"]
     paths += ["/guides/" + slug for slug in GUIDES]
     paths += ["/gear/" + slug for slug in CATEGORIES]
     paths += ["/products/" + slug for slug in PRODUCTS]
@@ -544,5 +549,17 @@ async def privacy_page(request: Request):
         context={
             "page_title": "Email Signup & Privacy | FreshPowder",
             "page_description": "How FreshPowder handles optional email signups, withdrawal and browsing information.",
+        },
+    )
+
+
+@router.get("/terms", response_class=HTMLResponse)
+async def terms_page(request: Request):
+    return templates.TemplateResponse(
+        request=request,
+        name="terms.html",
+        context={
+            "page_title": "Terms of Use | FreshPowder",
+            "page_description": "Terms of use and intellectual property notice for FreshPowder and the Clearcut gear network.",
         },
     )

@@ -109,14 +109,30 @@ def test_public_mode_serves_homepage_and_public_robots(isolated_app, monkeypatch
     with TestClient(app_module.create_app()) as client:
         home = client.get("/")
         robots = client.get("/robots.txt")
+        terms = client.get("/terms")
+        static_css = client.get("/static/field-guide.css")
+        og_img = client.get("/static/img/snow-banner.jpg")
         admin = client.get("/admin/codes", follow_redirects=False)
 
     assert home.status_code == 200
     assert "FreshPowder" in home.text
     assert 'property="og:title"' in home.text
+    assert 'href="/terms"' in home.text
+    assert home.headers["X-Frame-Options"] == "DENY"
+    assert home.headers["X-Robots-Tag"] == "noai, noimageai"
+    assert home.headers["Permissions-Policy"] == "camera=(), microphone=(), geolocation=()"
+    assert static_css.status_code == 200
+    assert static_css.headers["Cross-Origin-Resource-Policy"] == "same-origin"
+    assert og_img.status_code == 200
+    assert "Cross-Origin-Resource-Policy" not in og_img.headers
+    assert terms.status_code == 200
+    assert "lifan-builds" in terms.text
+    assert "automated scraping" in terms.text.lower()
     assert robots.status_code == 200
     assert "Allow: /" in robots.text
     assert "Disallow: /admin" in robots.text
+    for bot in ("GPTBot", "ClaudeBot", "CCBot", "Bytespider", "FirecrawlAgent", "JinaBot", "Diffbot", "Google-Extended", "PerplexityBot", "omgili"):
+        assert f"User-agent: {bot}\nDisallow: /" in robots.text
     assert admin.status_code == 302
     assert admin.headers["location"] == "/"
 

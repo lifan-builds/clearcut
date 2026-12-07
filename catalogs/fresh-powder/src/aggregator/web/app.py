@@ -9,6 +9,7 @@ from contextlib import asynccontextmanager
 from pathlib import Path
 
 from deal_common.cache_headers import apply_cdn_cache_headers
+from deal_common.security import apply_security_headers
 from fastapi import FastAPI, Request
 from fastapi.exception_handlers import (
     http_exception_handler,
@@ -102,16 +103,22 @@ def create_app(*, enable_lifespan: bool | None = None, feeds_dir: Path | None = 
 
     async def cdn_cache_middleware(request: Request, call_next):
         response = await call_next(request)
-        response.headers.setdefault("X-Content-Type-Options", "nosniff")
-        response.headers.setdefault("Referrer-Policy", "strict-origin-when-cross-origin")
-        if not request.url.path.startswith("/admin"):
-            response.headers.setdefault(
-                "Content-Security-Policy",
+        csp = (
+            None
+            if request.url.path.startswith("/admin")
+            else (
                 "default-src 'self'; img-src 'self' https:; style-src 'self'; "
                 "script-src 'self' https://unpkg.com https://static.cloudflareinsights.com; "
                 "connect-src 'self' https://cloudflareinsights.com; "
-                "object-src 'none'; base-uri 'none'; frame-ancestors 'none'",
+                "object-src 'none'; base-uri 'none'; frame-ancestors 'none'"
             )
+        )
+        apply_security_headers(
+            request,
+            response,
+            csp=csp,
+            noindex=request.url.path == "/healthz",
+        )
         is_public_request = (
             auth.is_public_mode()
             and not request.cookies.get(auth.SESSION_COOKIE)
