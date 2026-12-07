@@ -98,8 +98,10 @@ DEFAULT_CONCURRENCY = 6
 
 
 async def refresh(catalog: Catalog, path: Path, *, max_pages: int = 30,
-                  delay: float = 1.5, concurrency: int = DEFAULT_CONCURRENCY, transport=None) -> list[dict]:
-    for source in catalog.sources:
+                  delay: float = 1.5, concurrency: int = DEFAULT_CONCURRENCY, transport=None,
+                  source_names: set[str] | None = None) -> list[dict]:
+    selected = [s for s in catalog.sources if source_names is None or s.name in source_names]
+    for source in selected:
         if source.currency != "USD":
             raise ValueError("These catalogs accept USD sources only")
 
@@ -137,4 +139,4 @@ async def refresh(catalog: Catalog, path: Path, *, max_pages: int = 30,
                                 brand_aliases=catalog.brand_aliases)
                 return {"source": source.name, "status": status, **outcome}
 
-        return list(await asyncio.gather(*(refresh_one(source) for source in catalog.sources)))
+        return list(await asyncio.gather(*(refresh_one(source) for source in selected)))

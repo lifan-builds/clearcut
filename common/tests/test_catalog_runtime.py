@@ -8,7 +8,9 @@ from urllib.parse import parse_qs, urlsplit
 import httpx
 import pytest
 from bs4 import BeautifulSoup
+from click.testing import CliRunner
 from cycling_deals.catalog import CATALOG as CYCLING
+from deal_common.catalog.cli import catalog_cli
 from deal_common.catalog.query import query
 from deal_common.catalog.refresh import normalize, refresh
 from deal_common.catalog.storage import (
@@ -108,6 +110,44 @@ def test_atomic_source_history_retained_on_failure_and_cleared_by_empty(tmp_path
         read_sources(db, "tools")
     save_source(db, "cycling", "BikesOnline", later, [], "complete", {})
     assert read_sources(db, "cycling")[0]["products"] == []
+
+
+def test_catalog_cli_retries_only_incomplete_and_missing_sources(tmp_path, monkeypatch):
+    catalog = replace(CYCLING, sources=CYCLING.sources[:5])
+    names = [source.name for source in catalog.sources]
+    completed = {names[0]}
+    fetched = []
+
+    async def fetch(source, parser, client, *, outcome, **kwargs):
+        fetched.append(source.name)
+        outcome["collections"] = [{}]
+        outcome["errors"] = int(source.name not in completed)
+        return []
+
+    monkeypatch.setattr("deal_common.catalog.refresh.fetch_products", fetch)
+    cli = catalog_cli(catalog)
+    runner = CliRunner()
+    args = ["refresh", "--database", str(tmp_path / "catalog.db")]
+    first = runner.invoke(cli, [*args, "--allow-incomplete"])
+    assert first.exit_code == 0
+    prior = json.loads(first.output)
+    handoff = tmp_path / "report.json"
+    handoff.write_text(json.dumps(prior[:-1]), encoding="utf-8")
+    retry = [*args, "--retry-from", str(handoff)]
+    fetched.clear()
+    failed = runner.invoke(cli, retry)
+    assert failed.exit_code == 1 and "Only 1/5" in failed.output
+    assert sorted(fetched) == sorted(names[1:])
+
+    completed.update(names[1:3])
+    fetched.clear()
+    passed = runner.invoke(cli, retry)
+    assert passed.exit_code == 0
+    assert sorted(fetched) == sorted(names[1:])
+    merged = json.loads(passed.output)
+    assert merged[0] == prior[0]
+    assert [row["source"] for row in merged] == names
+    assert [row["source"] for row in merged if row["status"] == "complete"] == names[:3]
 
 
 @pytest.mark.parametrize("mode", ["malformed", "truncated", "currency", "forbidden"])

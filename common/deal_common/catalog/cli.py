@@ -21,13 +21,25 @@ def catalog_cli(catalog: Catalog):
     @click.option("--database", type=click.Path(path_type=Path), required=True)
     @click.option("--max-pages", type=click.IntRange(1, 30), default=30, show_default=True)
     @click.option("--delay", type=click.FloatRange(min=0.0, max=30.0), default=1.5, show_default=True)
-    def refresh_command(database, max_pages, delay):
+    @click.option("--allow-incomplete", is_flag=True, help="Write the report even below the completion threshold.")
+    @click.option("--retry-from", type=click.Path(path_type=Path, exists=True), help="Retry incomplete or missing sources from a prior JSON report.")
+    def refresh_command(database, max_pages, delay, allow_incomplete, retry_from):
         """Fetch configured public sources. Incomplete sources retain previous data."""
-        reports = asyncio.run(refresh(catalog, database, max_pages=max_pages, delay=delay))
+        if retry_from is None:
+            reports = asyncio.run(refresh(catalog, database, max_pages=max_pages, delay=delay))
+        else:
+            prior = json.loads(retry_from.read_text(encoding="utf-8"))
+            by_name = {row["source"]: row for row in prior if row["status"] == "complete"}
+            incomplete_names = {source.name for source in catalog.sources} - by_name.keys()
+            if incomplete_names:
+                retried = asyncio.run(refresh(catalog, database, max_pages=max_pages, delay=delay,
+                                              source_names=incomplete_names))
+                by_name.update((row["source"], row) for row in retried)
+            reports = [by_name[source.name] for source in catalog.sources]
         click.echo(json.dumps(reports, indent=2))
         complete = sum(row["status"] == "complete" for row in reports)
         required = max(1, int(len(catalog.sources) * 0.6))
-        if complete < required:
+        if not allow_incomplete and complete < required:
             raise click.ClickException(f"Only {complete}/{len(catalog.sources)} sources completed; refresh aborted.")
 
     @cli.command("build-feeds")
