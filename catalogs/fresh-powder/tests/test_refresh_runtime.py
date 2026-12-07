@@ -87,3 +87,120 @@ def test_workflow_consumes_runtime_output_without_interpolating_shell_input():
     assert '        run: python scripts/snow_refresh_runtime.py\n' in decision
     assert "        if: steps.scraper-runtime.outputs.browser_required == 'true'\n" in install
     assert '        run: playwright install chromium --with-deps\n' in install
+
+
+def test_store_shards_partition_registry_and_bound_shopify_load():
+    from aggregator.scraper import (
+        SHOPIFY_CONCURRENCY,
+        select_shard_stores,
+        store_shards,
+    )
+    from deal_common.catalog.refresh import DEFAULT_CONCURRENCY
+
+    shards = store_shards(STORES)
+    assert list(shards) == ['non-shopify', 'shopify-1', 'shopify-2', 'shopify-3']
+    assert all(s.parser_type != 'shopify' for s in shards['non-shopify'])
+    for name in ('shopify-1', 'shopify-2', 'shopify-3'):
+        assert all(s.parser_type == 'shopify' for s in shards[name])
+        assert sum(len(s.scrape_urls) for s in shards[name]) <= 35
+    all_names = [s.name for group in shards.values() for s in group]
+    assert len(all_names) == len(STORES)
+    assert set(all_names) == {s.name for s in STORES}
+    assert select_shard_stores('shopify-1') == shards['shopify-1']
+    with pytest.raises(ValueError, match='Unknown shard'):
+        select_shard_stores('shopify-99')
+    # Bounded concurrency prevents 16+ Shopify stores from starving STORE_TIMEOUT_SECONDS behind ShopifyPacer.
+    assert 1 <= SHOPIFY_CONCURRENCY <= 8
+    assert 1 <= DEFAULT_CONCURRENCY <= 8
+
+
+def test_scrape_workflow_shards_shopify_sequentially():
+    workflow = (ROOT / '.github/workflows/scrape.yml').read_text()
+    shopify_block = workflow.split('  scrape-shopify:\n')[1].split('  publish:\n')[0]
+    assert 'max-parallel: 1' in shopify_block
+    assert 'shard: [shopify-1, shopify-2, shopify-3]' in shopify_block
+    assert 'playwright install' not in shopify_block
+
+
+def test_scrape_shard_and_publish_shards_roundtrip(monkeypatch, tmp_path):
+    import json
+    from datetime import UTC, datetime
+    from functools import partial
+
+    from aggregator import cli as cli_mod
+    from aggregator import db as db_mod
+    from aggregator.models import AggregatedDeal
+    from aggregator.reviews import compute_and_store_deal_reviews
+    from click.testing import CliRunner
+    from deal_common.offers import VariantOffer
+
+    db_path = tmp_path / 'deals.db'
+    monkeypatch.setattr(cli_mod, 'init_db', partial(db_mod.init_db, db_path))
+    monkeypatch.setattr(cli_mod, 'store_status', partial(db_mod.store_status, db_path))
+    monkeypatch.setattr(cli_mod, 'upsert_deals', partial(db_mod.upsert_deals, db_path=db_path))
+    monkeypatch.setattr(cli_mod, 'save_scrape_run', partial(db_mod.save_scrape_run, db_path=db_path))
+    monkeypatch.setattr('aggregator.reviews.compute_and_store_deal_reviews', partial(compute_and_store_deal_reviews, db_path))
+
+    now = datetime.now(UTC).replace(tzinfo=None)
+    sample_store = STORES[0]
+
+    async def fake_scrape_all(*, stores=None, delay=1.0, max_pages=10, outcomes=None):
+        deals = []
+        for idx, store in enumerate(stores or ()):
+            if outcomes is not None:
+                outcomes[store.name] = {
+                    'errors': 0,
+                    'pages': 1,
+                    'collections': [{'url': store.scrape_urls[0], 'pages': 1, 'products': 1, 'status': 'complete'}],
+                }
+            deals.append(AggregatedDeal(
+                id=None,
+                store=store.name,
+                name=f'Atomic Bent 100 {idx}',
+                url=f'https://{store.domain}/products/bent-{idx}',
+                current_price=400.0,
+                original_price=800.0,
+                discount_pct=50.0,
+                category='skis',
+                sizes='180cm',
+                length_min=180,
+                length_max=180,
+                scraped_at=now,
+                currency=store.currency,
+                offers=[VariantOffer(
+                    variant_key=f'v-{idx}',
+                    url=f'https://{store.domain}/products/bent-{idx}?variant=v-{idx}',
+                    current_price=400.0,
+                    original_price=800.0,
+                    size='180cm',
+                    options='180cm',
+                    availability='in_stock',
+                )],
+            ))
+        return deals
+
+    monkeypatch.setattr(cli_mod, 'scrape_all', fake_scrape_all)
+
+    runner = CliRunner()
+    shard_paths = []
+    for shard_name in ('non-shopify', 'shopify-1', 'shopify-2'):
+        out = tmp_path / f'shard-{shard_name}.json'
+        res = runner.invoke(cli_mod.cli, ['scrape-shard', '--shard', shard_name, '--output', str(out)])
+        assert res.exit_code == 0, res.output
+        assert out.exists()
+        shard_paths.append(str(out))
+
+    # Publishing 3 of 4 shards marks missing shopify-3 stores as incomplete/withheld while publishing the rest.
+    report_path = tmp_path / 'scrape-report.json'
+    res = runner.invoke(cli_mod.cli, [
+        'publish-shards', '--min-stores', '20', '--report', str(report_path), *shard_paths,
+    ])
+    assert res.exit_code == 0, res.output
+    report = json.loads(report_path.read_text())
+    assert report['configured_stores'] == len(STORES)
+    assert report['stores_with_deals'] == sum(
+        len(cli_mod.select_shard_stores(name)) for name in ('non-shopify', 'shopify-1', 'shopify-2')
+    )
+    missing_names = {s.name for s in cli_mod.select_shard_stores('shopify-3')}
+    assert missing_names.issubset(set(report['withheld_stores']))
+    assert sample_store.name in report['outcomes']

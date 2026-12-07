@@ -11,11 +11,12 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import click
+from deal_common.offers import VariantOffer
 from rich.console import Console
 from rich.table import Table
 
 from aggregator.auth_db import create_invite_codes, init_auth_db, list_invite_codes
-from aggregator.config import STORES
+from aggregator.config import STORES, StoreConfig
 from aggregator.db import (
     init_db,
     query_deals,
@@ -24,10 +25,13 @@ from aggregator.db import (
     upsert_deals,
     upsert_reviews,
 )
+from aggregator.models import AggregatedDeal
 from aggregator.scraper import (
     build_scrape_report,
     protect_partial_snapshots,
     scrape_all,
+    select_shard_stores,
+    store_shards,
 )
 from aggregator.wordlist import generate_readable_code
 
@@ -99,6 +103,63 @@ def cli(verbose: bool) -> None:
     )
 
 
+def _serialize_deal(deal: AggregatedDeal) -> dict:
+    data = asdict(deal)
+    data["scraped_at"] = deal.scraped_at.isoformat()
+    return data
+
+
+def _deserialize_deal(data: dict) -> AggregatedDeal:
+    payload = dict(data)
+    payload["scraped_at"] = datetime.fromisoformat(payload["scraped_at"])
+    payload["offers"] = [VariantOffer(**offer) for offer in payload.get("offers", ())]
+    return AggregatedDeal(**payload)
+
+
+async def _finalize_refresh(
+    selected: list[StoreConfig],
+    deals: list[AggregatedDeal],
+    outcomes: dict,
+    *,
+    min_stores: int,
+    report: str | None,
+) -> None:
+    await init_db()
+    selected_names = {s.name for s in selected}
+    cutoff = datetime.now(UTC).replace(tzinfo=None) - timedelta(hours=72)
+    previous_counts = {
+        row["store"]: row["deal_count"] for row in await store_status()
+        if row["store"] in selected_names and
+        (not row.get("last_scraped") or datetime.fromisoformat(row["last_scraped"]) >= cutoff)
+    }
+    previous = sum(previous_counts.values())
+    console.print(f"[dim]Scraped {len(deals)} deals total.[/dim]")
+    _print_scrape_report(deals, selected)
+
+    quality = build_scrape_report(deals, selected)
+    publish_deals, withheld = protect_partial_snapshots(deals, previous_counts, outcomes)
+    checked_at = datetime.now(UTC).replace(tzinfo=None).isoformat()
+    payload = {**asdict(quality), "checked_at": checked_at, "outcomes": outcomes,
+               "withheld_stores": withheld, "published_deals": len(publish_deals),
+               "publish_candidate_quality": asdict(build_scrape_report(publish_deals, selected))}
+    if report:
+        Path(report).write_text(json.dumps(payload, indent=2))
+    if quality.stores_with_deals < min_stores or not deals:
+        raise click.ClickException(f"Only {quality.stores_with_deals} stores returned deals; snapshot not published.")
+    if previous and len(deals) < previous * 0.5:
+        raise click.ClickException("Deal count fell by more than 50%; snapshot not published.")
+    if quality.missing_category / len(deals) > 0.10:
+        raise click.ClickException("More than 10% of deals are uncategorized; snapshot not published.")
+    if len({d.store for d in publish_deals}) < min_stores:
+        raise click.ClickException("Too few reliable store snapshots after partial-source checks; snapshot not published.")
+    count = await upsert_deals(publish_deals)
+    await save_scrape_run(quality, outcomes, checked_at)
+    from aggregator.reviews import compute_and_store_deal_reviews
+    await compute_and_store_deal_reviews()
+    _append_step_summary(deals, quality, outcomes, withheld)
+    console.print(f"[green]Saved {count} deals to database.[/green]")
+
+
 @cli.command()
 @click.option("--delay", "-d", type=float, default=1.0, help="Delay between requests.")
 @click.option("--max-pages", type=int, default=25, help="Max pages per store.")
@@ -108,46 +169,62 @@ def cli(verbose: bool) -> None:
 def refresh(delay: float, max_pages: int, min_stores: int, report: str | None, store_names: tuple[str, ...]) -> None:
     """Scrape all stores and update the database."""
     async def _run() -> None:
-        await init_db()
         selected = [s for s in STORES if not store_names or s.name in store_names]
-        selected_names = {s.name for s in selected}
-        cutoff = datetime.now(UTC).replace(tzinfo=None) - timedelta(hours=72)
-        previous_counts = {
-            row["store"]: row["deal_count"] for row in await store_status()
-            if row["store"] in selected_names and
-            (not row.get("last_scraped") or datetime.fromisoformat(row["last_scraped"]) >= cutoff)
-        }
-        previous = sum(previous_counts.values())
-        outcomes = {}
+        outcomes: dict = {}
         with console.status("[bold cyan]Scraping all stores...", spinner="dots"):
             deals = await scrape_all(stores=selected, delay=delay, max_pages=max_pages, outcomes=outcomes)
-        console.print(f"[dim]Scraped {len(deals)} deals total.[/dim]")
-        _print_scrape_report(deals, selected)
-
-        quality = build_scrape_report(deals, selected)
-        publish_deals, withheld = protect_partial_snapshots(deals, previous_counts, outcomes)
-        checked_at = datetime.now(UTC).replace(tzinfo=None).isoformat()
-        payload = {**asdict(quality), "checked_at": checked_at, "outcomes": outcomes,
-                   "withheld_stores": withheld, "published_deals": len(publish_deals),
-                   "publish_candidate_quality": asdict(build_scrape_report(publish_deals, selected))}
-        if report:
-            Path(report).write_text(json.dumps(payload, indent=2))
-        if quality.stores_with_deals < min_stores or not deals:
-            raise click.ClickException(f"Only {quality.stores_with_deals} stores returned deals; snapshot not published.")
-        if previous and len(deals) < previous * 0.5:
-            raise click.ClickException("Deal count fell by more than 50%; snapshot not published.")
-        if quality.missing_category / len(deals) > 0.10:
-            raise click.ClickException("More than 10% of deals are uncategorized; snapshot not published.")
-        if len({d.store for d in publish_deals}) < min_stores:
-            raise click.ClickException("Too few reliable store snapshots after partial-source checks; snapshot not published.")
-        count = await upsert_deals(publish_deals)
-        await save_scrape_run(quality, outcomes, checked_at)
-        from aggregator.reviews import compute_and_store_deal_reviews
-        await compute_and_store_deal_reviews()
-        _append_step_summary(deals, quality, outcomes, withheld)
-        console.print(f"[green]Saved {count} deals to database.[/green]")
+        await _finalize_refresh(selected, deals, outcomes, min_stores=min_stores, report=report)
 
     asyncio.run(_run())
+
+
+@cli.command("scrape-shard")
+@click.option("--shard", type=click.Choice(list(store_shards())), required=True, help="Shard name to scrape.")
+@click.option("--delay", "-d", type=float, default=2.0, help="Delay between requests.")
+@click.option("--max-pages", type=int, default=50, help="Max pages per store.")
+@click.option("--output", type=click.Path(path_type=Path), required=True, help="JSON path for shard deals and outcomes.")
+def scrape_shard(shard: str, delay: float, max_pages: int, output: Path) -> None:
+    """Scrape one store shard into a JSON artifact for later merged publication."""
+    async def _run() -> None:
+        selected = select_shard_stores(shard)
+        outcomes: dict = {}
+        with console.status(f"[bold cyan]Scraping shard {shard}...", spinner="dots"):
+            deals = await scrape_all(stores=selected, delay=delay, max_pages=max_pages, outcomes=outcomes)
+        _print_scrape_report(deals, selected)
+        output.parent.mkdir(parents=True, exist_ok=True)
+        payload = {
+            "shard": shard,
+            "stores": [s.name for s in selected],
+            "deals": [_serialize_deal(d) for d in deals],
+            "outcomes": outcomes,
+        }
+        output.write_text(json.dumps(payload), encoding="utf-8")
+
+    asyncio.run(_run())
+
+
+@cli.command("publish-shards")
+@click.argument("shard_files", nargs=-1, type=click.Path(path_type=Path, exists=True))
+@click.option("--min-stores", type=int, default=20, help="Minimum stores with deals before publishing.")
+@click.option("--report", type=click.Path(), default=None, help="Write machine-readable quality report.")
+def publish_shards(shard_files: tuple[Path, ...], min_stores: int, report: str | None) -> None:
+    """Validate and publish merged shard artifacts into the database."""
+    if not shard_files:
+        raise click.ClickException("No shard artifacts provided; snapshot not published.")
+
+    deals_by_url: dict[str, AggregatedDeal] = {}
+    outcomes: dict = {}
+    for path in shard_files:
+        payload = json.loads(path.read_text(encoding="utf-8"))
+        for raw in payload.get("deals", ()):
+            deal = _deserialize_deal(raw)
+            deals_by_url[deal.url] = deal
+        for store_name, result in (payload.get("outcomes") or {}).items():
+            outcomes[store_name] = result
+    for store in STORES:
+        outcomes.setdefault(store.name, {"errors": 1, "pages": 0, "missing_shard": True})
+
+    asyncio.run(_finalize_refresh(STORES, list(deals_by_url.values()), outcomes, min_stores=min_stores, report=report))
 
 
 def _reviews_to_rows(reviews: list) -> list[dict]:

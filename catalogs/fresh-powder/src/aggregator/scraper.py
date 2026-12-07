@@ -34,6 +34,8 @@ from aggregator.reviews import _extract_brand, _normalize_brand
 from aggregator.sizes import extract_lengths as _extract_lengths
 
 __all__ = [
+    "SHOPIFY_CONCURRENCY",
+    "SHOPIFY_SHARD_COUNT",
     "ScrapeReport",
     "StoreScrapeSummary",
     "build_scrape_report",
@@ -42,6 +44,8 @@ __all__ = [
     "scrape_all",
     "scrape_store",
     "scrape_store_browser",
+    "select_shard_stores",
+    "store_shards",
 ]
 
 log = logging.getLogger(__name__)
@@ -49,7 +53,43 @@ log = logging.getLogger(__name__)
 # Per-domain semaphore to rate-limit concurrent requests
 _semaphores: dict[str, asyncio.Semaphore] = {}
 MAX_CONCURRENT_PER_DOMAIN = 1
+SHOPIFY_CONCURRENCY = 6
+SHOPIFY_SHARD_COUNT = 3
 STORE_TIMEOUT_SECONDS = 1800.0
+
+
+def store_shards(
+    stores: list[StoreConfig] | None = None,
+    *,
+    shopify_shards: int = SHOPIFY_SHARD_COUNT,
+) -> dict[str, list[StoreConfig]]:
+    """Partition stores into a non-Shopify shard and balanced Shopify shards."""
+    registry = list(STORES if stores is None else stores)
+    count = max(1, shopify_shards)
+    non_shopify = [s for s in registry if s.parser_type != "shopify"]
+    shopify = [s for s in registry if s.parser_type == "shopify"]
+    buckets: list[list[StoreConfig]] = [[] for _ in range(count)]
+    loads = [0] * count
+
+    def _weight(store: StoreConfig) -> int:
+        return len(store.scrape_urls) * (2 if store.shopify_products_limit < 250 else 1)
+
+    for store in sorted(shopify, key=lambda s: (-_weight(s), s.name)):
+        idx = min(range(count), key=lambda i: (loads[i], len(buckets[i]), i))
+        buckets[idx].append(store)
+        loads[idx] += _weight(store)
+
+    shards = {"non-shopify": non_shopify}
+    for index, bucket in enumerate(buckets, start=1):
+        shards[f"shopify-{index}"] = bucket
+    return shards
+
+
+def select_shard_stores(shard: str, stores: list[StoreConfig] | None = None) -> list[StoreConfig]:
+    shards = store_shards(stores)
+    if shard not in shards:
+        raise ValueError(f"Unknown shard {shard!r}; expected one of {', '.join(shards)}")
+    return shards[shard]
 
 
 
@@ -343,7 +383,7 @@ async def scrape_all(
 
     all_deals: list[AggregatedDeal] = []
     http_limit = asyncio.Semaphore(4)
-    shopify_limit = asyncio.Semaphore(16)
+    shopify_limit = asyncio.Semaphore(SHOPIFY_CONCURRENCY)
     shopify_pacer = ShopifyPacer(global_gap=delay) if delay > 0 else None
     browser_limit = asyncio.Semaphore(3)
 

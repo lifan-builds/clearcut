@@ -94,8 +94,11 @@ def _build_parser(source, catalog: Catalog):
                          size_value_pattern=catalog.size_value_pattern)
 
 
+DEFAULT_CONCURRENCY = 6
+
+
 async def refresh(catalog: Catalog, path: Path, *, max_pages: int = 30,
-                  delay: float = 1.5, concurrency: int = 16, transport=None) -> list[dict]:
+                  delay: float = 1.5, concurrency: int = DEFAULT_CONCURRENCY, transport=None) -> list[dict]:
     for source in catalog.sources:
         if source.currency != "USD":
             raise ValueError("These catalogs accept USD sources only")

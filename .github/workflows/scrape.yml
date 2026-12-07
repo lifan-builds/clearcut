@@ -22,7 +22,129 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  scrape-non-shopify:
+    if: ${{ github.event_name != 'workflow_dispatch' || inputs.stores == '' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+      - name: Install dependencies
+        run: pip install -e '.[dev,scraping]'
+      - name: Verify parsers and data contracts
+        env:
+          DATABASE_PATH: /tmp/freshpowder-tests.db
+          AUTH_DB_PATH: /tmp/freshpowder-test-auth.db
+        run: python scripts/check.py -q
+      - name: Install Chromium for non-Shopify shard
+        run: playwright install chromium --with-deps
+      - name: Scrape non-Shopify shard
+        run: snow-deals-agg scrape-shard --shard non-shopify --delay 2 --max-pages 50 --output shard-non-shopify.json
+      - name: Upload shard artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: scrape-shard-non-shopify
+          path: shard-non-shopify.json
+          retention-days: 3
+
+  scrape-shopify:
+    if: ${{ github.event_name != 'workflow_dispatch' || inputs.stores == '' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      max-parallel: 1
+      matrix:
+        shard: [shopify-1, shopify-2, shopify-3]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+      - name: Install dependencies
+        run: pip install -e '.[dev]'
+      - name: Scrape Shopify shard
+        run: snow-deals-agg scrape-shard --shard ${{ matrix.shard }} --delay 2 --max-pages 50 --output shard-${{ matrix.shard }}.json
+      - name: Upload shard artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: scrape-shard-${{ matrix.shard }}
+          path: shard-${{ matrix.shard }}.json
+          retention-days: 3
+
+  publish:
+    needs: [scrape-non-shopify, scrape-shopify]
+    if: ${{ (github.event_name != 'workflow_dispatch' || inputs.stores == '') && always() && !cancelled() }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+      - name: Install dependencies
+        run: pip install -e '.[dev]'
+      - name: Restore previous snapshot and price history
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: mkdir -p catalogs/fresh-powder/data && gh release download latest-data --repo lifan-builds/clearcut-data --pattern deals.db --dir catalogs/fresh-powder/data
+      - name: Download shard artifacts
+        uses: actions/download-artifact@v4
+        with:
+          pattern: scrape-shard-*
+          path: shards
+          merge-multiple: true
+      - name: Validate and publish merged shards
+        run: |
+          shopt -s nullglob
+          files=(shards/shard-*.json)
+          snow-deals-agg publish-shards --min-stores 20 --report scrape-report.json "${files[@]}"
+      - name: Refresh expert reviews
+        if: ${{ inputs.refresh_reviews }}
+        run: snow-deals-agg fetch-reviews --delay 2 --max-reviews 200
+      - name: Upload quality report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: scrape-quality
+          path: scrape-report.json
+          if-no-files-found: ignore
+      - name: Publish validated snapshot
+        env:
+          GH_TOKEN: ${{ secrets.DATA_REPO_TOKEN }}
+        run: |
+          python -c "import sqlite3; c=sqlite3.connect('catalogs/fresh-powder/data/deals.db'); c.execute('VACUUM'); c.close()"
+          gh release upload latest-data catalogs/fresh-powder/data/deals.db --clobber --repo lifan-builds/clearcut-data
+          gh release edit latest-data --repo lifan-builds/clearcut-data --notes "Validated snapshot from run $GITHUB_RUN_ID"
+      - name: Trigger Render redeploy with fresh snapshot
+        env:
+          RENDER_DEPLOY_HOOK_URL: ${{ secrets.RENDER_DEPLOY_HOOK_URL }}
+        run: |
+          if [ -z "$RENDER_DEPLOY_HOOK_URL" ]; then
+            echo "::error::RENDER_DEPLOY_HOOK_URL is required."
+            exit 1
+          fi
+          curl --fail --silent --show-error --retry 2 --max-time 30 --request POST "$RENDER_DEPLOY_HOOK_URL" --output /dev/null
+      - name: Verify production snapshot
+        run: python scripts/verify_live_snapshot.py scrape-report.json
+      - name: Send rare-deal alerts when configured
+        env:
+          RESEND_API_KEY: ${{ secrets.RESEND_API_KEY }}
+          ALERT_FROM_EMAIL: ${{ secrets.ALERT_FROM_EMAIL }}
+          SECRET_KEY: ${{ secrets.SECRET_KEY }}
+          TURSO_URL: ${{ secrets.TURSO_URL }}
+          TURSO_DATABASE_URL: ${{ secrets.TURSO_DATABASE_URL }}
+          TURSO_AUTH_TOKEN: ${{ secrets.TURSO_AUTH_TOKEN }}
+          TURSO_DIRECT_CONNECTION: "1"
+        run: python scripts/send_deal_alerts.py --deals-db catalogs/fresh-powder/data/deals.db
+
   scrape:
+    if: ${{ github.event_name == 'workflow_dispatch' && inputs.stores != '' }}
     runs-on: ubuntu-latest
     timeout-minutes: 90
     steps:
@@ -54,7 +176,7 @@ jobs:
         env:
           REFRESH_STORES: ${{ inputs.stores }}
         run: |
-          args=(--delay 2 --max-pages 30 --report scrape-report.json)
+          args=(--delay 2 --max-pages 50 --report scrape-report.json)
           if [ -n "$REFRESH_STORES" ]; then
             IFS=',' read -ra selected <<< "$REFRESH_STORES"
             args+=(--min-stores "${#selected[@]}")
