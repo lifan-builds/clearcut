@@ -1,0 +1,84 @@
+# yaml-language-server: $schema=https://coderabbit.ai/integrations/schema.v2.json
+language: "en-US"
+enable_free_tier: true
+
+tone_instructions: >
+  Be concise and direct. Focus on discount-ranking and variant-matching bugs,
+  scraper/rate-limit hygiene, SQLite/catalog data integrity, and unwired shims
+  — skip style bikeshedding already handled by ruff.
+
+reviews:
+  profile: "assertive"
+  request_changes_workflow: false
+  high_level_summary: true
+  collapse_walkthrough: true
+  poem: false
+  in_progress_fortune: false
+  review_status: true
+  enable_prompt_for_ai_agents: true
+
+  slop_detection:
+    enabled: true
+
+  auto_review:
+    enabled: true
+    drafts: false
+    base_branches:
+      - "main"
+
+  path_filters:
+    - "!uv.lock"
+    - "!package-lock.json"
+    - "!reports/**"
+    - "!media/**"
+    - "!**/static/fonts/**"
+    - "!**/static/img/**"
+
+  path_instructions:
+    - path: "common/**"
+      instructions: |
+        Enforce `docs/METHODOLOGY.md` ranking, variant, and scraping invariants:
+        1. Rank strictly by unrounded percentage off first — never let reviews,
+           images, or commissions outrank discount depth.
+        2. Select a matching variant before filtering, sorting, counting, and
+           pagination so sale price, reference price, size, stock status, and
+           purchase URL agree; unknown stock never satisfies an exact-size
+           filter.
+        3. Route Shopify `/products.json`, currency checks, and merchant audits
+           through `deal_common.http` (`SHOPIFY_USER_AGENT`), never spoofing a
+           Chrome UA from Python `httpx`.
+
+    - path: "catalogs/**"
+      instructions: |
+        Audit store parsers, discount/reference-price math, currency
+        normalization, and variant-level stock/URL accuracy; reject defensive
+        shims or silent parse fallbacks.
+
+    - path: ".github/workflows/**"
+      instructions: |
+        Guard against overlapping Shopify scrape jobs (Cloudflare `429`s),
+        missing `pipefail`, and Render/Vercel cache-buster regressions.
+
+  tools:
+    ruff:
+      enabled: true
+    gitleaks:
+      enabled: true
+    actionlint:
+      enabled: true
+    hadolint:
+      enabled: true
+
+knowledge_base:
+  opt_out: false
+  web_search:
+    enabled: true
+  code_guidelines:
+    enabled: true
+    filePatterns:
+      - "AGENTS.md"
+  learnings:
+    scope: "local"
+
+chat:
+  auto_reply: true
