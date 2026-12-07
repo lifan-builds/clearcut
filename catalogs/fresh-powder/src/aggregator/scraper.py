@@ -54,7 +54,7 @@ log = logging.getLogger(__name__)
 _semaphores: dict[str, asyncio.Semaphore] = {}
 MAX_CONCURRENT_PER_DOMAIN = 1
 SHOPIFY_CONCURRENCY = 6
-SHOPIFY_SHARD_COUNT = 3
+SHOPIFY_SHARD_COUNT = 4
 STORE_TIMEOUT_SECONDS = 1800.0
 
 

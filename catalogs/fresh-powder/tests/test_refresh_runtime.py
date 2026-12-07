@@ -98,11 +98,11 @@ def test_store_shards_partition_registry_and_bound_shopify_load():
     from deal_common.catalog.refresh import DEFAULT_CONCURRENCY
 
     shards = store_shards(STORES)
-    assert list(shards) == ['non-shopify', 'shopify-1', 'shopify-2', 'shopify-3']
+    assert list(shards) == ['non-shopify', 'shopify-1', 'shopify-2', 'shopify-3', 'shopify-4']
     assert all(s.parser_type != 'shopify' for s in shards['non-shopify'])
-    for name in ('shopify-1', 'shopify-2', 'shopify-3'):
+    for name in ('shopify-1', 'shopify-2', 'shopify-3', 'shopify-4'):
         assert all(s.parser_type == 'shopify' for s in shards[name])
-        assert sum(len(s.scrape_urls) for s in shards[name]) <= 35
+        assert sum(len(s.scrape_urls) for s in shards[name]) <= 25
     all_names = [s.name for group in shards.values() for s in group]
     assert len(all_names) == len(STORES)
     assert set(all_names) == {s.name for s in STORES}
@@ -116,13 +116,16 @@ def test_store_shards_partition_registry_and_bound_shopify_load():
 
 def test_scrape_workflow_shards_shopify_sequentially():
     workflow = (ROOT / '.github/workflows/scrape.yml').read_text()
-    shopify_block = workflow.split('  scrape-shopify:\n')[1].split('  publish:\n')[0]
+    shopify_block = workflow.split('  scrape-shopify:\n')[1].split('  retry-shopify:\n')[0]
+    retry_block = workflow.split('  retry-shopify:\n')[1].split('  publish:\n')[0]
     assert 'max-parallel: 1' in shopify_block
-    assert 'shard: [shopify-1, shopify-2, shopify-3]' in shopify_block
+    assert 'shard: [shopify-1, shopify-2, shopify-3, shopify-4]' in shopify_block
     assert 'playwright install' not in shopify_block
+    assert 'max-parallel: 1' in retry_block
+    assert 'snow-deals-agg scrape-retry' in retry_block
 
 
-def test_scrape_shard_and_publish_shards_roundtrip(monkeypatch, tmp_path):
+def test_scrape_shard_retry_and_publish_shards_roundtrip(monkeypatch, tmp_path):
     import json
     from datetime import UTC, datetime
     from functools import partial
@@ -142,11 +145,29 @@ def test_scrape_shard_and_publish_shards_roundtrip(monkeypatch, tmp_path):
     monkeypatch.setattr('aggregator.reviews.compute_and_store_deal_reviews', partial(compute_and_store_deal_reviews, db_path))
 
     now = datetime.now(UTC).replace(tzinfo=None)
-    sample_store = STORES[0]
+    failed_once = {s.name for s in cli_mod.select_shard_stores('shopify-2')}
+    retried_seen: list[str] = []
 
     async def fake_scrape_all(*, stores=None, delay=1.0, max_pages=10, outcomes=None):
         deals = []
         for idx, store in enumerate(stores or ()):
+            if store.name in failed_once:
+                failed_once.remove(store.name)
+                if outcomes is not None:
+                    outcomes[store.name] = {
+                        'errors': 1,
+                        'pages': 1,
+                        'collections': [{'url': store.scrape_urls[0], 'pages': 1, 'products': 1, 'status': 'http_error', 'http_status': 429}],
+                    }
+                deals.append(AggregatedDeal(
+                    id=None, store=store.name, name=f'Partial Ski {idx}',
+                    url=f'https://{store.domain}/products/partial-{idx}',
+                    current_price=500.0, original_price=800.0, discount_pct=37.5,
+                    category='skis', sizes='180cm', length_min=180, length_max=180,
+                    scraped_at=now, currency=store.currency,
+                ))
+                continue
+            retried_seen.append(store.name)
             if outcomes is not None:
                 outcomes[store.name] = {
                     'errors': 0,
@@ -183,24 +204,36 @@ def test_scrape_shard_and_publish_shards_roundtrip(monkeypatch, tmp_path):
 
     runner = CliRunner()
     shard_paths = []
-    for shard_name in ('non-shopify', 'shopify-1', 'shopify-2'):
+    shopify_paths = []
+    for shard_name in ('non-shopify', 'shopify-1', 'shopify-2', 'shopify-3', 'shopify-4'):
         out = tmp_path / f'shard-{shard_name}.json'
         res = runner.invoke(cli_mod.cli, ['scrape-shard', '--shard', shard_name, '--output', str(out)])
         assert res.exit_code == 0, res.output
-        assert out.exists()
         shard_paths.append(str(out))
+        if shard_name.startswith('shopify-'):
+            shopify_paths.append(str(out))
 
-    # Publishing 3 of 4 shards marks missing shopify-3 stores as incomplete/withheld while publishing the rest.
+    # Retry only recovers the failed shopify-2 stores split deterministically across 2 slots.
+    retried_seen.clear()
+    retry_paths = []
+    for slot in (1, 2):
+        retry_out = tmp_path / f'shard-shopify-retry-{slot}.json'
+        res = runner.invoke(cli_mod.cli, [
+            'scrape-retry', '--slot', str(slot), '--slots', '2', '--output', str(retry_out), *shopify_paths,
+        ])
+        assert res.exit_code == 0, res.output
+        retry_paths.append(str(retry_out))
+    expected_retried = {s.name for s in cli_mod.select_shard_stores('shopify-2')}
+    assert set(retried_seen) == expected_retried
+
+    # Clean retry outcomes replace failed shopify-2 partial deals cleanly.
     report_path = tmp_path / 'scrape-report.json'
     res = runner.invoke(cli_mod.cli, [
-        'publish-shards', '--min-stores', '20', '--report', str(report_path), *shard_paths,
+        'publish-shards', '--min-stores', '20', '--report', str(report_path), *shard_paths, *retry_paths,
     ])
     assert res.exit_code == 0, res.output
     report = json.loads(report_path.read_text())
     assert report['configured_stores'] == len(STORES)
-    assert report['stores_with_deals'] == sum(
-        len(cli_mod.select_shard_stores(name)) for name in ('non-shopify', 'shopify-1', 'shopify-2')
-    )
-    missing_names = {s.name for s in cli_mod.select_shard_stores('shopify-3')}
-    assert missing_names.issubset(set(report['withheld_stores']))
-    assert sample_store.name in report['outcomes']
+    assert report['stores_with_deals'] == len(STORES)
+    assert report['withheld_stores'] == []
+    assert report['published_deals'] == len(STORES)

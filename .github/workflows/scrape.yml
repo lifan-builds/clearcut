@@ -58,7 +58,7 @@ jobs:
       fail-fast: false
       max-parallel: 1
       matrix:
-        shard: [shopify-1, shopify-2, shopify-3]
+        shard: [shopify-1, shopify-2, shopify-3, shopify-4]
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -76,8 +76,44 @@ jobs:
           path: shard-${{ matrix.shard }}.json
           retention-days: 3
 
+  retry-shopify:
+    needs: [scrape-shopify]
+    if: ${{ (github.event_name != 'workflow_dispatch' || inputs.stores == '') && always() && !cancelled() }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      max-parallel: 1
+      matrix:
+        slot: [1, 2]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+      - name: Install dependencies
+        run: pip install -e '.[dev]'
+      - name: Download Shopify shard artifacts
+        uses: actions/download-artifact@v4
+        with:
+          pattern: scrape-shard-shopify-*
+          path: shards
+          merge-multiple: true
+      - name: Retry incomplete Shopify stores on fresh runner
+        run: |
+          shopt -s nullglob
+          files=(shards/shard-shopify-[0-9].json)
+          snow-deals-agg scrape-retry --slot ${{ matrix.slot }} --slots 2 --delay 2 --max-pages 50 --output shard-shopify-retry-${{ matrix.slot }}.json "${files[@]}"
+      - name: Upload retry artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: scrape-shard-shopify-retry-${{ matrix.slot }}
+          path: shard-shopify-retry-${{ matrix.slot }}.json
+          retention-days: 3
+
   publish:
-    needs: [scrape-non-shopify, scrape-shopify]
+    needs: [scrape-non-shopify, scrape-shopify, retry-shopify]
     if: ${{ (github.event_name != 'workflow_dispatch' || inputs.stores == '') && always() && !cancelled() }}
     runs-on: ubuntu-latest
     timeout-minutes: 30

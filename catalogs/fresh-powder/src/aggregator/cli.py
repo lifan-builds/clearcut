@@ -203,6 +203,65 @@ def scrape_shard(shard: str, delay: float, max_pages: int, output: Path) -> None
     asyncio.run(_run())
 
 
+def _is_clean_outcome(result: dict | None) -> bool:
+    if not result or result.get("errors"):
+        return False
+    collections = result.get("collections")
+    return bool(collections) and all(c.get("status") == "complete" for c in collections)
+
+
+def _incomplete_shopify_stores(shard_files: tuple[Path, ...]) -> list[str]:
+    shopify_names = [s.name for s in STORES if s.parser_type == "shopify"]
+    best: dict[str, dict] = {}
+    for path in shard_files:
+        payload = json.loads(path.read_text(encoding="utf-8"))
+        for store_name, result in (payload.get("outcomes") or {}).items():
+            if store_name not in best or _is_clean_outcome(result):
+                best[store_name] = result
+    return [name for name in shopify_names if not _is_clean_outcome(best.get(name))]
+
+
+@cli.command("scrape-retry")
+@click.argument("shard_files", nargs=-1, type=click.Path(path_type=Path, exists=True))
+@click.option("--slot", type=click.IntRange(1, 4), default=1, help="1-based retry slice index.")
+@click.option("--slots", type=click.IntRange(1, 4), default=2, help="Total retry slices.")
+@click.option("--delay", "-d", type=float, default=2.0, help="Delay between requests.")
+@click.option("--max-pages", type=int, default=50, help="Max pages per store.")
+@click.option("--output", type=click.Path(path_type=Path), required=True, help="JSON path for retry shard deals and outcomes.")
+def scrape_retry(
+    shard_files: tuple[Path, ...],
+    slot: int,
+    slots: int,
+    delay: float,
+    max_pages: int,
+    output: Path,
+) -> None:
+    """Retry incomplete Shopify stores from prior shards on a fresh runner."""
+    failed_names = _incomplete_shopify_stores(shard_files)
+    selected_names = {name for idx, name in enumerate(failed_names) if idx % slots == slot - 1}
+    selected = [s for s in STORES if s.name in selected_names]
+
+    async def _run() -> None:
+        outcomes: dict = {}
+        deals: list[AggregatedDeal] = []
+        if selected:
+            with console.status(f"[bold cyan]Retrying {len(selected)} Shopify stores (slot {slot}/{slots})...", spinner="dots"):
+                deals = await scrape_all(stores=selected, delay=delay, max_pages=max_pages, outcomes=outcomes)
+            _print_scrape_report(deals, selected)
+        else:
+            console.print(f"[green]No incomplete Shopify stores to retry in slot {slot}/{slots}.[/green]")
+        output.parent.mkdir(parents=True, exist_ok=True)
+        payload = {
+            "shard": f"shopify-retry-{slot}",
+            "stores": [s.name for s in selected],
+            "deals": [_serialize_deal(d) for d in deals],
+            "outcomes": outcomes,
+        }
+        output.write_text(json.dumps(payload), encoding="utf-8")
+
+    asyncio.run(_run())
+
+
 @cli.command("publish-shards")
 @click.argument("shard_files", nargs=-1, type=click.Path(path_type=Path, exists=True))
 @click.option("--min-stores", type=int, default=20, help="Minimum stores with deals before publishing.")
@@ -212,17 +271,29 @@ def publish_shards(shard_files: tuple[Path, ...], min_stores: int, report: str |
     if not shard_files:
         raise click.ClickException("No shard artifacts provided; snapshot not published.")
 
-    deals_by_url: dict[str, AggregatedDeal] = {}
+    best_rank: dict[str, tuple[int, int, int]] = {}
+    best_deals_by_store: dict[str, list[AggregatedDeal]] = {}
     outcomes: dict = {}
     for path in shard_files:
         payload = json.loads(path.read_text(encoding="utf-8"))
+        file_deals: dict[str, list[AggregatedDeal]] = {}
         for raw in payload.get("deals", ()):
             deal = _deserialize_deal(raw)
-            deals_by_url[deal.url] = deal
+            file_deals.setdefault(deal.store, []).append(deal)
         for store_name, result in (payload.get("outcomes") or {}).items():
-            outcomes[store_name] = result
+            store_deals = file_deals.get(store_name, [])
+            rank = (1 if _is_clean_outcome(result) else 0, len(store_deals), int(result.get("pages") or 0))
+            if store_name not in best_rank or rank >= best_rank[store_name]:
+                best_rank[store_name] = rank
+                outcomes[store_name] = result
+                best_deals_by_store[store_name] = store_deals
     for store in STORES:
         outcomes.setdefault(store.name, {"errors": 1, "pages": 0, "missing_shard": True})
+
+    deals_by_url: dict[str, AggregatedDeal] = {}
+    for store in STORES:
+        for deal in best_deals_by_store.get(store.name, ()):
+            deals_by_url[deal.url] = deal
 
     asyncio.run(_finalize_refresh(STORES, list(deals_by_url.values()), outcomes, min_stores=min_stores, report=report))
 
