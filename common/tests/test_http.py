@@ -303,7 +303,7 @@ def test_shopify_pacer_enforces_domain_gap_without_blocking_other_domains():
     assert b_times[1] - b_times[0] >= 0.075
 
 
-def test_shopify_pacer_adapts_on_429_and_survives_two_60s_windows(monkeypatch):
+def test_shopify_pacer_adapts_on_429_and_survives_three_60s_windows(monkeypatch):
     import deal_common.http as http_mod
 
     now = [1000.0]
@@ -321,7 +321,7 @@ def test_shopify_pacer_adapts_on_429_and_survives_two_60s_windows(monkeypatch):
         if not request.url.path.endswith("/products.json"):
             return httpx.Response(200, text="<html>ok</html>")
         json_attempts += 1
-        if json_attempts <= 2:
+        if json_attempts <= 3:
             return httpx.Response(429, headers={"Retry-After": "60"})
         return httpx.Response(200, json={"products": [{
             "title": "Cordless Saw", "handle": "cordless-saw",
@@ -348,36 +348,84 @@ def test_shopify_pacer_adapts_on_429_and_survives_two_60s_windows(monkeypatch):
     products, outcome, pacer = asyncio.run(run())
     assert len(products) == 1
     assert outcome["errors"] == 0
-    assert json_attempts == 3
+    assert json_attempts == 4
     assert pacer.domain_json_gap >= 65.0
-    assert pacer.global_json_gap >= 4.0
+    assert pacer.global_json_gap == 8.0
+    assert not pacer._consecutive_ip_429_domains
     # Other domain's next ready time retroactively extended by the escalated domain gap.
     assert pacer._domain_ready_at("other.example") >= 1065.0
 
 
-def test_shopify_pacer_applies_single_bounded_global_cooldown_on_multi_domain_429(monkeypatch):
+@pytest.mark.parametrize(("global_gap", "expected"), [(0.01, 0.01), (1.0, 4.0), (2.0, 4.0), (5.0, 5.0)])
+def test_shopify_pacer_default_global_json_gap(global_gap, expected):
+    assert ShopifyPacer(global_gap=global_gap).global_json_gap == expected
+    assert ShopifyPacer(global_gap=global_gap, global_json_gap=6.0).global_json_gap == 6.0
+
+
+@pytest.mark.parametrize("is_json_feed", [False, True])
+def test_shopify_ip_cooldown_deduplicates_inflight_429s(monkeypatch, is_json_feed):
     import deal_common.http as http_mod
 
     now = [2000.0]
 
     async def fake_sleep(seconds):
-        now[0] += max(0.0, seconds)
+        now[0] += seconds
 
     monkeypatch.setattr(http_mod.asyncio, "sleep", fake_sleep)
     monkeypatch.setattr(http_mod.time, "monotonic", lambda: now[0])
+    pacer = ShopifyPacer()
+    pacer.note_rate_limit("a.example", 60.0, is_json_feed=True)
+    pacer.note_rate_limit("a.example", 60.0, is_json_feed=True)
+    assert pacer._global_json_next == 2008.0
+    pacer.note_rate_limit("b.example", 60.0, is_json_feed=True)
+    now[0] += 64
+    pacer.note_rate_limit("c.example", 60.0, is_json_feed=True)
+    assert pacer._global_json_next == 2065.0
+    assert pacer._ip_cooldown_waves == 1
+    asyncio.run(pacer.wait_turn("healthy.example", is_json_feed=is_json_feed))
+    assert now[0] == 2065.0
+
+
+def test_shopify_ip_cooldown_waves_reset_after_success(monkeypatch):
+    import deal_common.http as http_mod
+
+    now = 2000.0
+    monkeypatch.setattr(http_mod.time, "monotonic", lambda: now)
+    pacer = ShopifyPacer()
+    pacer.note_rate_limit("a.example", 60.0, is_json_feed=True)
+    for wave in range(1, 4):
+        pacer.note_rate_limit("b.example", 60.0, is_json_feed=True)
+        assert pacer._ip_cooldown_waves == wave
+        assert pacer._global_json_next == now + 65.0
+        now += 65.0
+
+    pacer.note_success("healthy.example", is_json_feed=False)
+    pacer.note_rate_limit("c.example", 60.0, is_json_feed=True)
+    assert pacer._global_json_next == now + 8.0
+    pacer.note_success("healthy.example", is_json_feed=True)
+    pacer.note_rate_limit("c.example", 60.0, is_json_feed=True)
+    assert pacer._global_json_next == now + 8.0
+    pacer.note_rate_limit("d.example", 60.0, is_json_feed=True)
+    assert pacer._global_json_next == now + 65.0
+    assert pacer._ip_cooldown_waves == 1
+
+
+@pytest.mark.parametrize(("retry_after", "attempts", "budget", "expected"), [
+    ("90", 4, 200, 65.0),
+    ("5", 4, 4, 5.0),
+    ("5", 1, 200, 5.0),
+])
+def test_terminal_429_notifies_pacer(retry_after, attempts, budget, expected):
+    waits = []
+
+    def handle(_request):
+        return httpx.Response(429, headers={"Retry-After": retry_after})
 
     async def run():
-        pacer = ShopifyPacer(global_gap=1.5, domain_json_gap=35.0)
-        pacer.note_rate_limit("a.example", 60.0, is_json_feed=True)
-        assert pacer.global_json_gap == 4.0
-        pacer.note_rate_limit("b.example", 60.0, is_json_feed=True)
-        assert pacer._global_json_next == 2030.0
-        await pacer.wait_turn("c.example", is_json_feed=True)
-        first_ready = now[0]
-        # Subsequent 429s must not repeatedly push out the global pause and starve healthy stores.
-        pacer.note_rate_limit("d.example", 60.0, is_json_feed=True)
-        assert pacer._global_json_next <= first_ready + 4.0
-        return first_ready
+        async with httpx.AsyncClient(transport=httpx.MockTransport(handle)) as client:
+            with pytest.raises(httpx.HTTPStatusError):
+                await fetch_listing(client, "https://example.com/products.json", 0, max_attempts=attempts,
+                                    max_retry_wait=budget, on_rate_limit=waits.append)
 
-    finished_at = asyncio.run(run())
-    assert finished_at >= 2030.0
+    asyncio.run(run())
+    assert waits == [expected]

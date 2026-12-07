@@ -43,26 +43,34 @@ SHOPIFY_HTML_HEADERS = {
 
 SHOPIFY_DOMAIN_JSON_GAP = 35.0
 SHOPIFY_ADAPTIVE_DOMAIN_JSON_GAP = 65.0
-SHOPIFY_ADAPTIVE_GLOBAL_JSON_GAP = 4.0
-SHOPIFY_IP_COOLDOWN_SECONDS = 30.0
+SHOPIFY_DEFAULT_GLOBAL_JSON_GAP = 4.0
+SHOPIFY_ADAPTIVE_GLOBAL_JSON_GAP = 8.0
+SHOPIFY_IP_COOLDOWN_SECONDS = 65.0
+SHOPIFY_MAX_IP_COOLDOWN_WAVES = 3
 MAX_RETRY_WAIT_SECONDS = 75.0
-SHOPIFY_JSON_RETRY_WAIT_SECONDS = 135.0
+SHOPIFY_JSON_RETRY_WAIT_SECONDS = 200.0
 
 
 class ShopifyPacer:
     """Coordinate cross-store pacing and per-domain /products.json cooldowns."""
 
-    def __init__(self, *, global_gap: float = 1.5, domain_json_gap: float = SHOPIFY_DOMAIN_JSON_GAP):
+    def __init__(self, *, global_gap: float = 1.5, domain_json_gap: float = SHOPIFY_DOMAIN_JSON_GAP,
+                 global_json_gap: float | None = None):
         self.global_gap = max(0.0, global_gap)
-        self.global_json_gap = self.global_gap
+        if global_json_gap is None:
+            global_json_gap = self.global_gap
+            if self.global_gap >= 1.0:
+                global_json_gap = max(self.global_gap, SHOPIFY_DEFAULT_GLOBAL_JSON_GAP)
+        self.global_json_gap = max(0.0, global_json_gap)
         self.domain_json_gap = max(0.0, domain_json_gap)
         self._global_lock = asyncio.Lock()
         self._global_next = 0.0
         self._global_json_next = 0.0
         self._domain_next: dict[str, float] = {}
         self._domain_last_json: dict[str, float] = {}
-        self._rate_limited_domains: set[str] = set()
-        self._ip_cooldown_applied = False
+        self._consecutive_ip_429_domains: set[str] = set()
+        self._ip_cooldown_waves = 0
+        self._ip_cooldown_until = 0.0
 
     def _domain_ready_at(self, domain: str) -> float:
         ready = self._domain_next.get(domain, 0.0)
@@ -104,8 +112,10 @@ class ShopifyPacer:
                     if global_wait > 0:
                         await asyncio.sleep(global_wait)
                     now = time.monotonic()
-                    self._global_next = now + self.global_gap
-                    return
+                    remaining = self._ip_cooldown_until - now
+                    if remaining <= 0:
+                        self._global_next = now + self.global_gap
+                        return
             await asyncio.sleep(remaining)
 
     def backoff_domain(self, domain: str, seconds: float) -> None:
@@ -114,22 +124,28 @@ class ShopifyPacer:
             if until > self._domain_next.get(domain, 0.0):
                 self._domain_next[domain] = until
 
+    def note_success(self, domain: str, *, is_json_feed: bool) -> None:
+        if is_json_feed:
+            self._consecutive_ip_429_domains.clear()
+            self._ip_cooldown_waves = 0
+
     def note_rate_limit(self, domain: str, seconds: float, *, is_json_feed: bool) -> None:
         now = time.monotonic()
         if is_json_feed:
-            self._rate_limited_domains.add(domain)
+            self._consecutive_ip_429_domains.add(domain)
             if self.domain_json_gap > 0:
                 self.domain_json_gap = max(self.domain_json_gap, SHOPIFY_ADAPTIVE_DOMAIN_JSON_GAP)
-            if self.global_gap > 0:
+            if self.global_json_gap > 0:
                 self.global_json_gap = max(self.global_json_gap, SHOPIFY_ADAPTIVE_GLOBAL_JSON_GAP)
             wait = max(seconds, self.domain_json_gap)
-            if not self._ip_cooldown_applied and len(self._rate_limited_domains) >= 2:
-                # Multiple distinct Shopify domains returning 429 indicates an IP-level
-                # burst limit; apply a single bounded cooldown without starving healthy stores.
-                self._ip_cooldown_applied = True
-                self._global_json_next = max(self._global_json_next, now + SHOPIFY_IP_COOLDOWN_SECONDS)
-            else:
-                self._global_json_next = max(self._global_json_next, now + self.global_json_gap)
+            if now >= self._ip_cooldown_until:
+                if (len(self._consecutive_ip_429_domains) >= 2
+                        and self._ip_cooldown_waves < SHOPIFY_MAX_IP_COOLDOWN_WAVES):
+                    self._ip_cooldown_waves += 1
+                    self._ip_cooldown_until = now + max(seconds, SHOPIFY_IP_COOLDOWN_SECONDS)
+                    self._global_json_next = max(self._global_json_next, self._ip_cooldown_until)
+                else:
+                    self._global_json_next = max(self._global_json_next, now + self.global_json_gap)
         else:
             wait = seconds
         self.backoff_domain(domain, wait)
@@ -170,7 +186,7 @@ async def fetch_listing(client: httpx.AsyncClient, url: str, delay: float,
         await asyncio.sleep(max(delay, 0))
         try:
             response = await client.get(url, **options)
-            if response.status_code not in {429, 500, 502, 503, 504} or attempt == attempts - 1:
+            if response.status_code not in {429, 500, 502, 503, 504}:
                 response.raise_for_status()
                 return response
             retry_after = response.headers.get("Retry-After", "")
@@ -181,18 +197,17 @@ async def fetch_listing(client: httpx.AsyncClient, url: str, delay: float,
                     seconds = (parsedate_to_datetime(retry_after) - datetime.now(UTC)).total_seconds()
                 except (ValueError, TypeError):
                     seconds = 8 * (2 ** attempt) + random.random()
-            if seconds > 65:
-                response.raise_for_status()
+            exceeds_retry_after = seconds > 65
             if attempt >= 1 and seconds > 0:
                 seconds = min(65.0, max(seconds, 8 * (2 ** attempt) + random.random()))
             if response.status_code == 429 and seconds >= 10:
                 seconds = min(65.0, seconds + 2.0 + random.random())
             wait_seconds = max(0.0, seconds)
-            if wait_seconds > 0 and total_retry_wait + wait_seconds > max_retry_wait:
+            if response.status_code == 429 and on_rate_limit is not None:
+                on_rate_limit(min(wait_seconds, 65.0))
+            if exceeds_retry_after or attempt == attempts - 1 or total_retry_wait + wait_seconds > max_retry_wait:
                 response.raise_for_status()
             total_retry_wait += wait_seconds
-            if response.status_code == 429 and on_rate_limit is not None:
-                on_rate_limit(wait_seconds)
             if before_retry is not None:
                 if response.status_code != 429:
                     await asyncio.sleep(wait_seconds)
@@ -327,6 +342,7 @@ async def fetch_products(store: RetailerConfig, parser: BaseParser, client: http
                                 d, is_json_feed=jf
                             ),
                         )
+                        active_pacer.note_success(store.domain, is_json_feed=is_json_feed)
                     else:
                         listing_delay = max(delay, 6.0) if (is_json_feed and json_pages >= 1 and delay > 0) else delay
                         resp = await fetch_listing(client, current_url, listing_delay, headers=req_headers)
