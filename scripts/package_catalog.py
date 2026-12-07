@@ -14,6 +14,7 @@ ROOT = Path(__file__).resolve().parents[1]
 for source in ("common", "catalogs/cycling/src", "catalogs/tools/src", "catalogs/camp/src", "catalogs/watersports/src"):
     sys.path.insert(0, str(ROOT / source))
 
+from deal_common.catalog.feeds import build_catalog_feeds
 from deal_common.catalog.health import snapshot_health
 from deal_common.catalog.query import FRESHNESS_HOURS, is_fresh, query
 from deal_common.catalog.storage import database as open_database
@@ -75,6 +76,13 @@ def package(slug: str, database: Path, output: Path, public_url: str | None = No
     for row in selected:
         save_source(output / "data/catalog.db", slug, row["name"], row["successful_at"],
                     row["products"], "complete", row["detail"], brand_aliases=CATALOG.brand_aliases)
+    feed_manifest = build_catalog_feeds(
+        CATALOG,
+        read_sources(output / "data/catalog.db", slug),
+        output / "public/feeds",
+        public_url=public_url,
+        now=now,
+    )
     api = output / "api"
     api.mkdir()
     (api / "index.py").write_text(
@@ -83,7 +91,7 @@ def package(slug: str, database: Path, output: Path, public_url: str | None = No
         "sys.path.insert(0, str(ROOT / 'src'))\n"
         f"from {module}.catalog import CATALOG\n"
         "from deal_common.catalog.web import create_app\n"
-        f"app = create_app(CATALOG, ROOT / 'data/catalog.db', public_url={public_url!r})\n"
+        f"app = create_app(CATALOG, ROOT / 'data/catalog.db', public_url={public_url!r}, feeds_dir=ROOT / 'public/feeds')\n"
     )
     dependencies = tomllib.loads((ROOT / "pyproject.toml").read_text())["project"]["dependencies"]
     (output / "requirements.txt").write_text("\n".join(dependencies) + "\n")
@@ -91,7 +99,7 @@ def package(slug: str, database: Path, output: Path, public_url: str | None = No
         "version": 2,
         "framework": None,
         "buildCommand": "",
-        "functions": {"api/index.py": {"includeFiles": "{src/**,data/catalog.db}"}},
+        "functions": {"api/index.py": {"includeFiles": "{src/**,data/catalog.db,public/feeds/**}"}},
         "rewrites": [{"source": "/(.*)", "destination": "/api/index.py"}],
         "headers": [
             {
@@ -102,12 +110,26 @@ def package(slug: str, database: Path, output: Path, public_url: str | None = No
                         "value": "public, max-age=86400, stale-while-revalidate=3600",
                     }
                 ],
-            }
+            },
+            {
+                "source": "/feeds/(.*)",
+                "headers": [
+                    {
+                        "key": "Cache-Control",
+                        "value": "public, max-age=3600, stale-while-revalidate=3600",
+                    }
+                ],
+            },
         ],
     }, indent=2) + "\n")
     receipt = {"catalog": slug, "brand": CATALOG.name, "built_at": now.isoformat(),
                    "snapshot_sha256": snapshot_health(CATALOG, selected, now=now)["snapshot_sha256"],
                    "public_url": public_url, "matching_deals": results["total"],
+                   "feeds": {
+                       "generated": feed_manifest["feeds_generated"],
+                       "drops": feed_manifest["all_drops"]["count"],
+                       "new_lows": feed_manifest["new_lows"]["count"],
+                   },
                    "sources": [{"name": row["name"], "observed_at": row["successful_at"],
                                  "listings": len(row["products"])} for row in selected]}
     (output / "BUILD-RECEIPT.json").write_text(json.dumps(receipt, indent=2) + "\n")

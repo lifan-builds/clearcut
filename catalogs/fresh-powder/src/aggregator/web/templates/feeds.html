@@ -1,0 +1,73 @@
+{% extends "base.html" %}
+{% block content %}
+<main id="main" class="shell feeds-page">
+  <a class="text-link back-link" href="/">← Back to FreshPowder deals</a>
+  <h1>Static price-drop feeds</h1>
+  <p class="lede">Subscribe in any RSS reader, script, or automation—zero accounts, zero emails. Static RSS 2.0 and JSON Feed 1.1 files are rebuilt with every validated FreshPowder snapshot.</p>
+
+  {% if manifest %}
+  <p class="feeds-meta">Snapshot built <strong>{{ manifest.generated_at[:16].replace('T', ' ') }} UTC</strong> · <strong>{{ manifest.all_drops.count }}</strong> price drops (<strong>{{ manifest.new_lows.count }}</strong> New Lowest Price) · {{ manifest.feeds_generated }} static feed files.</p>
+
+  <div class="feed-highlights">
+    <article class="feed-card">
+      <div class="feed-card-top">
+        <h2>All 24h price drops</h2>
+        <span class="feed-count-pill">{{ manifest.all_drops.count }} drops</span>
+      </div>
+      <p>Every ski, board, boot, or binding variant that dropped below its previous daily check, ranked New Lowest Price first.</p>
+      <div class="feed-links">
+        <a class="feed-pill" href="{{ manifest.all_drops.rss }}">RSS</a>
+        <a class="feed-pill" href="{{ manifest.all_drops.json }}">JSON</a>
+        <button type="button" class="feed-copy-btn" data-copy-url="{{ site_url ~ manifest.all_drops.rss }}">Copy RSS URL</button>
+      </div>
+    </article>
+
+    <article class="feed-card">
+      <div class="feed-card-top">
+        <h2>New Lowest Prices</h2>
+        <span class="feed-count-pill">{{ manifest.new_lows.count }} new lows</span>
+      </div>
+      <p>Strict 45-day variant lows—only deals that dropped in the last 24h and undercut every tracked price over at least 7 days.</p>
+      <div class="feed-links">
+        <a class="feed-pill" href="{{ manifest.new_lows.rss }}">RSS</a>
+        <a class="feed-pill" href="{{ manifest.new_lows.json }}">JSON</a>
+        <button type="button" class="feed-copy-btn" data-copy-url="{{ site_url ~ manifest.new_lows.rss }}">Copy RSS URL</button>
+      </div>
+    </article>
+  </div>
+
+  <div class="feed-directory-head">
+    <h2>By size</h2>
+    <p>Each size feed stays live at a stable URL—even on quiet days with zero drops—so subscriptions never break.</p>
+  </div>
+
+  {% if manifest.profiles %}
+  <div class="feed-profile-grid">
+    {% for item in manifest.profiles %}
+    <article class="feed-profile-row">
+      <div>
+        <h3>{{ item.label }}</h3>
+        <p>{{ item.active_deals }} active deal{{ 's' if item.active_deals != 1 else '' }} · {{ item.drop_count }} drop{{ 's' if item.drop_count != 1 else '' }}{% if item.new_low_count %} · <strong>{{ item.new_low_count }} new low{{ 's' if item.new_low_count != 1 else '' }}</strong>{% endif %}</p>
+      </div>
+      <div class="feed-links">
+        <a class="feed-pill" href="{{ item.rss }}">RSS</a>
+        <a class="feed-pill" href="{{ item.json }}">JSON</a>
+        <button type="button" class="feed-copy-btn" data-copy-url="{{ site_url ~ item.rss }}">Copy RSS</button>
+      </div>
+    </article>
+    {% endfor %}
+  </div>
+  {% else %}
+  <p class="filter-note">Size-specific feeds appear once in-stock sizes are indexed in the current snapshot.</p>
+  {% endif %}
+
+  <p class="feeds-manifest-note">Machine-readable directory: <a href="/feeds/index.json">/feeds/index.json</a></p>
+  {% else %}
+  <div class="empty-state">
+    <h2>Static feeds are not built for this local snapshot yet.</h2>
+    <p>Static RSS and JSON feeds are generated automatically during build and container deployment.</p>
+    <a class="button primary" href="/">Browse live deals</a>
+  </div>
+  {% endif %}
+</main>
+{% endblock %}

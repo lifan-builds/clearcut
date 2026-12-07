@@ -50,6 +50,46 @@ def size_key(value: str | None) -> str:
     return _SIZE_ALIASES.get(value, value)
 
 
+def parse_size_list(raw: str | None, *, limit: int = 12) -> tuple[str, ...]:
+    """Split comma/pipe-delimited size filters, preserving order and deduplicating by size_key."""
+    if not raw:
+        return ()
+    result: list[str] = []
+    seen: set[str] = set()
+    for part in re.split(r"[,|]+", raw):
+        cleaned = " ".join(part.split())
+        if not cleaned:
+            continue
+        key = size_key(cleaned)
+        if not key or key in seen:
+            continue
+        seen.add(key)
+        result.append(cleaned)
+        if len(result) >= limit:
+            break
+    return tuple(result)
+
+
+def parse_token_list(raw: str | None, *, limit: int = 12) -> tuple[str, ...]:
+    """Split comma/pipe-delimited text filters (e.g. battery platforms), deduplicated case-insensitively."""
+    if not raw:
+        return ()
+    result: list[str] = []
+    seen: set[str] = set()
+    for part in re.split(r"[,|]+", raw):
+        cleaned = " ".join(part.split())
+        if not cleaned:
+            continue
+        key = cleaned.casefold()
+        if key in seen:
+            continue
+        seen.add(key)
+        result.append(cleaned)
+        if len(result) >= limit:
+            break
+    return tuple(result)
+
+
 def discount(price: float, reference: float | None) -> float:
     """Calculate from decimal price inputs; only presentation may round."""
     if reference is None or not all(math.isfinite(x) for x in (price, reference)) or not 0 < price < reference:
@@ -66,12 +106,14 @@ def price_signal(price: float, previous: float | None, previous_at: str | None,
                  low: float | None, tracked_since: str | None, observed_at: str) -> str | None:
     """Dropped: below the same variant's previous check within the daily freshness window.
     New low: that drop also undercuts every price kept for the variant over at least a week."""
-    if previous is None or Decimal(str(previous)) <= Decimal(str(price)):
+    if previous is None or previous_at is None or Decimal(str(previous)) <= Decimal(str(price)):
         return None
     now = datetime.fromisoformat(observed_at)
     if not timedelta(0) < now - datetime.fromisoformat(previous_at) <= DROP_WINDOW:
         return None
-    if price < low and now - datetime.fromisoformat(tracked_since) >= NEW_LOW_MIN_TRACKED:
+    if (low is not None and tracked_since is not None
+            and Decimal(str(price)) < Decimal(str(low))
+            and now - datetime.fromisoformat(tracked_since) >= NEW_LOW_MIN_TRACKED):
         return "new_low"
     return "dropped"
 

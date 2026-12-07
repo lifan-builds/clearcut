@@ -83,7 +83,8 @@ export default {
       (cdnCC.includes('s-maxage') ||
         url.pathname.startsWith('/static/') ||
         url.pathname.startsWith('/portal-static/') ||
-        url.pathname.startsWith('/brand/'));
+        url.pathname.startsWith('/brand/') ||
+        url.pathname.startsWith('/feeds/'));
 
     if (shouldCache && !respHeaders.has('cache-control')) {
       respHeaders.set('Cache-Control', 'public, max-age=300, s-maxage=86400, stale-while-revalidate=3600');

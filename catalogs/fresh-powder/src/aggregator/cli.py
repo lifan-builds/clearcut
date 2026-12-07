@@ -304,3 +304,21 @@ def deals(category: str | None, store: str | None, min_discount: float, limit: i
         console.print(table)
 
     asyncio.run(_run())
+
+
+@cli.command("build-feeds")
+@click.option("--database", type=click.Path(path_type=Path), default=None, help="Deals SQLite snapshot path.")
+@click.option("--output", type=click.Path(path_type=Path), required=True, help="Output directory for static feeds.")
+@click.option("--public-url", default=None, help="Canonical public site URL.")
+def build_feeds_cmd(database: Path | None, output: Path, public_url: str | None) -> None:
+    """Generate static size-filtered RSS and JSON price-drop feeds."""
+    from aggregator.db import DB_PATH
+    from aggregator.feeds import build_freshpowder_feeds
+    from aggregator.web.seo import site_url
+
+    manifest = build_freshpowder_feeds(
+        database or DB_PATH,
+        output,
+        public_url=public_url or site_url(),
+    )
+    click.echo(json.dumps(manifest, indent=2))

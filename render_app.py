@@ -54,7 +54,7 @@ def _scope_with_host(scope: dict, host: str) -> dict:
 
 def create_multi_host_app(data_dir: Path | None = None):
     base_dir = Path(data_dir) if data_dir is not None else DATA_DIR
-    snow_app = create_snow_app(enable_lifespan=False)
+    snow_app = create_snow_app(enable_lifespan=False, feeds_dir=base_dir / "feeds" / "fresh-powder")
     portal_app = None
     active_catalog: tuple[str, object] | None = None
 
@@ -99,6 +99,7 @@ def create_multi_host_app(data_dir: Path | None = None):
             mod.CATALOG,
             base_dir / db_file,
             public_url=os.environ.get(env_url, default_url),
+            feeds_dir=base_dir / "feeds" / mod.CATALOG.slug,
         )
         active_catalog = (prefix, built)
         return built

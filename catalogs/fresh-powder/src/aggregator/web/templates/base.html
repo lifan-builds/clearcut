@@ -19,8 +19,11 @@
 {% if structured_data %}<script type="application/ld+json">{{ structured_data|tojson }}</script>{% endif %}
 {% if breadcrumb_data %}<script type="application/ld+json">{{ breadcrumb_data|tojson }}</script>{% endif %}
 <meta name="theme-color" content="#0b1a2a"><link rel="icon" href="/static/img/favicon.ico">
-<link rel="stylesheet" href="/static/field-guide.css?v=19">
-<script src="https://unpkg.com/htmx.org@2.0.4" defer></script><script src="/static/analytics.js?v=1" defer></script><script src="/static/field-guide.js?v=15" defer></script>
+<meta name="htmx-config" content='{"includeIndicatorStyles":false,"allowEval":false}'>
+<link rel="alternate" type="application/rss+xml" title="FreshPowder · 24h Price Drops (RSS)" href="/feeds/drops.xml">
+<link rel="alternate" type="application/feed+json" title="FreshPowder · 24h Price Drops (JSON)" href="/feeds/drops.json">
+<link rel="stylesheet" href="/static/field-guide.css?v=20">
+<script src="https://unpkg.com/htmx.org@2.0.4" defer></script><script src="/static/analytics.js?v=1" defer></script><script src="/static/field-guide.js?v=16" defer></script>
 <noscript><style>.preset-bar, #view-toggle, #save-search, .share-btn { display: none; }</style></noscript>
 </head>
 <body id="top">
@@ -56,7 +59,10 @@
         <input type="search" name="q" placeholder="Search skis, boards, boots…" aria-label="Search gear">
       </form>
       {% endif %}
-      <button type="button" class="locker-chip" id="snow-locker-btn" hidden></button>
+      <button type="button" class="my-size-trigger" id="my-size-trigger" aria-haspopup="dialog" aria-controls="my-size-dialog" aria-label="My Size profile">
+        <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2.5 11.5 11.5 2.5l2 2-9 9-2-2zM6.5 7.5l1.2 1.2M8.8 5.2l1.2 1.2"/></svg>
+        <span id="my-size-trigger-label">My Size</span>
+      </button>
       <a href="/products">Compare</a>
       <a href="/how-it-works">How it works</a>
       <a class="nav-pill" href="/alerts">Alerts</a>
@@ -80,6 +86,7 @@
         <a href="/guides">Guides</a>
         <a href="/how-it-works">How it works</a>
         <a href="/status">Tracked stores</a>
+        <a href="/feeds">Feeds</a>
         <a href="/alerts">Alerts</a>
         <a href="/about">About</a>
         <a href="/privacy">Privacy</a>

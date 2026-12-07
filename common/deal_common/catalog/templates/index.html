@@ -1,7 +1,7 @@
 {% extends 'base.html' %}
 {% set banner_map = {'cycling': 'img/cycling-banner.jpg', 'tools': 'img/tools-banner.jpg', 'camp': 'img/camp-banner.jpg', 'watersports': 'img/water-banner.jpg'} %}
 {% set banner_img = banner_map.get(catalog.slug, 'img/cycling-banner.jpg') %}
-{% set has_drawer_filter = filters.brand or filters.store or filters.size or filters.platform or filters.format or filters.max_price or filters.min_discount or filters.stock %}
+{% set has_drawer_filter = filters.brand or filters.store or filters.format or filters.max_price or filters.min_discount or filters.stock %}
 {% block content %}
 <section class="world-hero-wrap">
   <div class="world-hero">
@@ -21,6 +21,7 @@
 <section id="deals" class="deal-section">
   <div class="post-search-bar">
     <nav class="quick-cats" aria-label="Quick category filter">
+      <button type="button" class="cat-chip my-size-quick-pill" id="my-size-quick" aria-pressed="false" hidden></button>
       <a class="cat-chip{% if not filters.category %} is-active{% endif %}" href="/{% if filters.q %}?q={{ filters.q|urlencode }}{% endif %}#deals">All</a>
       {% for value in catalog.categories %}
       <a class="cat-chip{% if filters.category == value %} is-active{% endif %}" href="/?category={{ value|urlencode }}{% if filters.q %}&amp;q={{ filters.q|urlencode }}{% endif %}#deals">{{ value }}</a>
@@ -134,6 +135,10 @@
       </div>
       <div class="results-actions">
         <a class="quiet-link" href="/#deals">Reset</a>
+        <a class="quiet-button" href="/feeds">
+          <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" aria-hidden="true"><circle cx="3.5" cy="12.5" r="1.3" fill="currentColor" stroke="none"/><path d="M2.5 8a5.5 5.5 0 0 1 5.5 5.5M2.5 3.5A10 10 0 0 1 12.5 13.5"/></svg>
+          <span>Drop feeds</span>
+        </a>
         <button type="button" id="save-search" class="quiet-button">
           <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><path d="M4 2.5h8a1 1 0 0 1 1 1v10l-5-3-5 3v-10a1 1 0 0 1 1-1z"/></svg>
           <span>Save search</span>
@@ -141,14 +146,21 @@
       </div>
     </div>
 
-    {% if filters.size %}<p class="filter-note">Showing in-stock variants in <strong>{{ filters.size }}</strong>. Prices below belong to that size.</p>{% endif %}
+    {% if filters.size %}<p class="filter-note">Showing in-stock variants in <strong>{{ filters.size }}</strong>. Prices below belong to matching sizes.</p>{% endif %}
+    {% if filters.platform %}<p class="filter-note">Showing deals on <strong>{{ filters.platform }}</strong>.</p>{% endif %}
 
     {% if result.cards %}
     <div class="cards">
       {% for product in result.cards %}{% set offer = product.offer %}
-      <article class="deal-card{% if offer.discount >= 50 %} deal-card--deep{% endif %}">
+      <article class="deal-card{% if offer.discount >= 50 %} deal-card--deep{% endif %}{% if product.price_signal == 'new_low' %} deal-card--new-low{% endif %}">
         <a class="product-image" href="{{ offer.url }}" target="_blank" rel="noopener noreferrer" tabindex="-1" aria-hidden="true">
           <span class="discount">−{{ offer.discount|round(1) }}<small>%</small></span>
+          {% if product.price_signal == 'new_low' %}
+          <span class="lowest-price-badge" title="Below every observed price for this exact variant in tracked history">
+            <svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2.5 4.5 6.8 8.8l2.7-2.7 4 4M10 10.1h3.5V6.6"/></svg>
+            <span>New Lowest Price</span>
+          </span>
+          {% endif %}
           {% if offer.image_url %}
           <img src="{{ offer.image_url }}" alt="" loading="{{ 'eager' if loop.first else 'lazy' }}" width="400" height="320" referrerpolicy="no-referrer">
           {% else %}
@@ -209,4 +221,69 @@
     {% endif %}
   </div>
 </section>
+
+<dialog id="my-size-dialog" class="profile-dialog" aria-labelledby="profile-dialog-title">
+  <form method="dialog" id="my-size-form" class="profile-box">
+    <div class="profile-head">
+      <div>
+        <h2 id="profile-dialog-title">{{ 'My Platform & Kit' if catalog.formats else 'My Size' }}</h2>
+        <p>Saved in this browser—no account needed. Filter {{ catalog.name }} to exact in-stock matches or grab static RSS/JSON drop feeds.</p>
+      </div>
+      <button type="button" class="profile-close" id="my-size-close" aria-label="Close">
+        <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><path d="m4 4 8 8M12 4l-8 8"/></svg>
+      </button>
+    </div>
+
+    <div class="profile-section">
+      <div class="profile-section-head">
+        <span class="profile-kicker">Saved {{ 'platforms' if catalog.formats else catalog.size_label|lower ~ 's' }}</span>
+        <span class="profile-count" id="profile-selected-count">None selected</span>
+      </div>
+      <div class="profile-selected" id="profile-selected-list" aria-live="polite"></div>
+      <div class="profile-add-row">
+        <input type="text" id="profile-custom-input" maxlength="40" placeholder="{{ 'Add battery platform (e.g. Milwaukee M18)' if catalog.formats else 'Add ' ~ catalog.size_label|lower ~ ' (e.g. 54cm, M, L)' }}" aria-label="Add custom {{ profile_label|lower }}">
+        <button type="button" class="secondary-button" id="profile-add-btn">Add</button>
+      </div>
+    </div>
+
+    {% if profile_options %}
+    <div class="profile-section">
+      <span class="profile-kicker">Available in today’s snapshot</span>
+      <div class="profile-options" id="profile-options-grid">
+        {% for opt in profile_options[:48] %}
+        <button type="button" class="profile-chip" data-profile-value="{{ opt }}" aria-pressed="false">{{ opt }}</button>
+        {% endfor %}
+      </div>
+    </div>
+    {% endif %}
+
+    {% if catalog.formats %}
+    <div class="profile-section">
+      <span class="profile-kicker">Preferred package (optional)</span>
+      <div class="profile-options" id="profile-format-grid">
+        <button type="button" class="profile-chip is-selected" data-format-value="" aria-pressed="true">Any package</button>
+        {% for fmt in catalog.formats if fmt != 'Not specified' %}
+        <button type="button" class="profile-chip" data-format-value="{{ fmt }}" aria-pressed="false">{{ fmt }}</button>
+        {% endfor %}
+      </div>
+    </div>
+    {% endif %}
+
+    <div class="profile-section profile-feeds-box">
+      <div class="profile-section-head">
+        <span class="profile-kicker">Static price-drop feeds (RSS &amp; JSON)</span>
+        <a class="quiet-link" href="/feeds">All feeds</a>
+      </div>
+      <div id="profile-feeds-list" class="profile-feeds-list"></div>
+    </div>
+
+    <div class="profile-actions">
+      <button type="button" class="profile-clear" id="my-size-clear">Clear profile</button>
+      <div class="profile-actions-right">
+        <button type="button" class="secondary-button" id="my-size-save-only">Save</button>
+        <button type="submit" class="primary-button" id="my-size-apply">Save &amp; filter deals</button>
+      </div>
+    </div>
+  </form>
+</dialog>
 {% endblock %}

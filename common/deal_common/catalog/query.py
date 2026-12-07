@@ -17,6 +17,8 @@ from deal_common.offers import (
     discount,
     is_addon_variant,
     is_price_collapse_addon,
+    parse_size_list,
+    parse_token_list,
     plausible_offer,
     price_signal,
     size_key,
@@ -76,6 +78,7 @@ def query(
     collapse_duplicates: bool = False,
     reconcile_product: Callable[[dict], dict | None] | None = None,
     exact_offer_key: Callable[[dict, dict, str, str | None], tuple[str, ...] | None] | None = None,
+    paginate: bool = True,
 ) -> dict:
     now = now or datetime.now(UTC)
     compiled_aliases, preferred_brands = compile_brand_aliases(brand_aliases)
@@ -93,6 +96,9 @@ def query(
     opt_in = set(opt_in_categories)
     requested_category = filters.get("category") or ""
     requested_group = (filters.get("group") or "").strip()
+    requested_sizes = parse_size_list(filters.get("size"))
+    requested_size_keys = {size_key(v) for v in requested_sizes}
+    requested_platforms = {p.casefold() for p in parse_token_list(filters.get("platform"))}
     size_re = re.compile(size_value_pattern, re.IGNORECASE) if size_value_pattern else None
     key_fn = exact_offer_key or default_exact_offer_key
 
@@ -148,7 +154,9 @@ def query(
             if requested_brand_id and requested_brand_id != b_id:
                 continue
             if any(filters.get(key) and filters[key] != product[key]
-                   for key in ("category", "format", "platform")):
+                   for key in ("category", "format")):
+                continue
+            if requested_platforms and (product["platform"] or "").casefold() not in requested_platforms:
                 continue
             if filters.get("store") and filters["store"] != source["name"]:
                 continue
@@ -159,8 +167,8 @@ def query(
             eligible: list[tuple[dict, str | None]] = []
             for offer in valid_offers:
                 sz = valid_size(offer["size"])
-                if filters.get("size") and (
-                    offer["availability"] != "in_stock" or not sz or size_key(sz) != size_key(filters["size"])
+                if requested_size_keys and (
+                    offer["availability"] != "in_stock" or not sz or size_key(sz) not in requested_size_keys
                 ):
                     continue
                 if filters.get("stock") and offer["availability"] != "in_stock":
@@ -191,6 +199,9 @@ def query(
             cards.append({**product, "brand": raw_brand, "offer": best, "store": source["name"],
                           "observed_at": source["successful_at"], "matching_variants": len(eligible),
                           "price_signal": signal,
+                          "previous_price": history.get("previous_price"),
+                          "prior_low": history.get("low"),
+                          "tracked_since": history.get("tracked_since"),
                           "price_drop": round(history["previous_price"] - best["current_price"], 2) if signal else 0})
             card_brand_ids.append(b_id)
             card_group_ids.append(best_gid)
@@ -235,8 +246,10 @@ def query(
     total = len(cards)
     pages = max(1, ceil(total / PAGE_SIZE))
     page = min(filters["page"], pages)
-    return {"cards": cards[(page - 1) * PAGE_SIZE:page * PAGE_SIZE], "total": total,
+    page_cards = cards[(page - 1) * PAGE_SIZE:page * PAGE_SIZE] if paginate else cards
+    return {"cards": page_cards, "total": total,
             "page": page, "pages": pages, "fresh_sources": fresh_sources,
             "facets": {key: sorted(values) for key, values in facets.items()},
             "dropped": sum(card["price_signal"] is not None for card in cards),
+            "new_low": sum(card["price_signal"] == "new_low" for card in cards),
             "top_discount": cards[0]["offer"]["discount"] if cards else 0}

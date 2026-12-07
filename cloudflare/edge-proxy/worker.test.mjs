@@ -122,3 +122,31 @@ test('portal and freshpowder hosts cache versioned GETs and bypass POST, cookies
   assert.equal(authed.headers.get('X-Clearcut-Edge-Cache'), 'BYPASS');
   assert.equal(calls.length, 4);
 });
+
+test('static /feeds/* RSS and JSON feeds are edge-cached', async () => {
+  const { pending, calls, ctx } = makeEnv([
+    () => new Response('<rss version="2.0"></rss>', {
+      status: 200,
+      headers: { 'content-type': 'application/rss+xml; charset=utf-8' },
+    }),
+    () => new Response('{"version":"https://jsonfeed.org/version/1.1","items":[]}', {
+      status: 200,
+      headers: { 'content-type': 'application/feed+json; charset=utf-8' },
+    }),
+  ]);
+
+  const rssMiss = await worker.fetch(new Request('https://bigring.clifan.com/feeds/sizes/54.xml'), {}, ctx);
+  await Promise.all(pending);
+  assert.equal(rssMiss.headers.get('X-Clearcut-Edge-Cache'), 'MISS');
+
+  const rssHit = await worker.fetch(new Request('https://bigring.clifan.com/feeds/sizes/54.xml'), {}, ctx);
+  assert.equal(rssHit.headers.get('X-Clearcut-Edge-Cache'), 'HIT');
+
+  const jsonMiss = await worker.fetch(new Request('https://freshpowder.clifan.com/feeds/drops.json'), {}, ctx);
+  await Promise.all(pending);
+  assert.equal(jsonMiss.headers.get('X-Clearcut-Edge-Cache'), 'MISS');
+
+  const jsonHit = await worker.fetch(new Request('https://freshpowder.clifan.com/feeds/drops.json'), {}, ctx);
+  assert.equal(jsonHit.headers.get('X-Clearcut-Edge-Cache'), 'HIT');
+  assert.equal(calls.length, 2);
+});

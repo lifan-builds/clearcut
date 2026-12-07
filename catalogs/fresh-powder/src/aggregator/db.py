@@ -11,7 +11,7 @@ from pathlib import Path
 from urllib.parse import quote
 
 import aiosqlite
-from deal_common.offers import HISTORY_DAYS, discount, price_signal
+from deal_common.offers import HISTORY_DAYS, discount, parse_size_list, price_signal
 
 from aggregator.config import EQUIPMENT_CATEGORIES, STORES, env_flag
 from aggregator.models import AggregatedDeal, model_year
@@ -392,6 +392,47 @@ async def get_category_counts(db_path: Path = DB_PATH) -> dict[str, int]:
     return result
 
 
+async def get_available_sizes(db_path: Path | None = None, *, limit: int = 80) -> list[dict]:
+    """Return canonical in-stock sizes from fresh active deals ordered by count."""
+    target = DB_PATH if db_path is None else db_path
+    cache_key = _readonly_cache_key(f"get_available_sizes:{limit}", target)
+    if cache_key is not None and cache_key in _READONLY_CACHE:
+        return [dict(item) for item in _READONLY_CACHE[cache_key]]
+    async with _connect(target, read_only=_deal_db_read_only()) as db:
+        cursor = await db.execute(
+            """
+            SELECT o.size_key,
+                   MIN(o.size) AS label,
+                   COUNT(DISTINCT o.product_url) AS deal_count
+            FROM deal_offers o
+            INNER JOIN deals d ON d.url = o.product_url
+            INNER JOIN (SELECT store, MAX(scraped_at) AS max_s FROM deals GROUP BY store) d2
+              ON d.store = d2.store AND d.scraped_at = d2.max_s
+            WHERE d.exclusion_reason IS NULL
+              AND o.availability = 'in_stock'
+              AND o.size IS NOT NULL AND TRIM(o.size) != ''
+              AND o.size_key != ''
+              AND o.current_price >= 1 AND o.original_price < 99999
+              AND o.original_price > o.current_price
+              AND datetime(d.scraped_at) <= datetime('now')
+              AND datetime(d.scraped_at) >= datetime('now', '-36 hours')
+            GROUP BY o.size_key
+            ORDER BY deal_count DESC, LENGTH(MIN(o.size)) ASC, MIN(o.size) ASC
+            LIMIT ?
+            """,
+            (limit,),
+        )
+        rows = await cursor.fetchall()
+    result = [
+        {"size_key": row[0], "size": row[1].strip(), "count": int(row[2])}
+        for row in rows
+        if row[0] and row[1] and row[1].strip()
+    ]
+    if cache_key is not None:
+        _READONLY_CACHE[cache_key] = tuple(dict(item) for item in result)
+    return result
+
+
 def _prior(expression: str, tail: str = "", *, window: bool = False) -> str:
     """Same variant (or, for single-price listings, same URL) before this snapshot.
 
@@ -463,7 +504,7 @@ async def query_deals(
     if min_reference > 0:
         clauses.append("deals.original_price >= ?")
         params.append(min_reference)
-    if size:
+    if parse_size_list(size):
         clauses.append("deals.variant_key IS NOT NULL AND deals.availability = 'in_stock'")
     if max_price > 0:
         clauses.append("deals.current_price <= ?")
@@ -590,7 +631,9 @@ async def query_deals(
 
     return [
         AggregatedDeal(
-            first_seen=row["first_seen"], previous_price=row["previous_price"], currency=row["currency"],
+            first_seen=row["first_seen"], previous_price=row["previous_price"],
+            prior_low=row["prior_low"], tracked_since=row["tracked_since"],
+            currency=row["currency"],
             price_signal=row["price_signal"],
             offer_url=row['offer_url'], offer_options=row['offer_options'],
             variant_key=row['variant_key'],

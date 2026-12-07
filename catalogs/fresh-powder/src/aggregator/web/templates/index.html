@@ -1,5 +1,5 @@
 {% extends "base.html" %}
-{% set has_open_filter = current_size or current_brand or current_store or current_currency or current_year_from or current_min_reference or current_min_price or current_max_price or current_size_min or current_size_max %}
+{% set has_open_filter = current_brand or current_store or current_currency or current_year_from or current_min_reference or current_min_price or current_max_price or current_size_min or current_size_max %}
 {% block content %}
 <main id="main" class="shell catalog">
   <section class="world-hero" aria-label="FreshPowder alpine clearance">
@@ -19,6 +19,7 @@
   <form id="filters" class="filters" method="get" action="/" hx-get="/deals" hx-target="#deal-grid" hx-trigger="submit, change, input changed delay:400ms from:input[name='q']" hx-sync="this:replace" hx-indicator="#loading">
     <div class="post-search-strip">
       <div class="preset-bar" aria-label="Quick filters">
+        <button type="button" class="my-size-quick-pill" id="my-size-quick" aria-pressed="false" hidden></button>
         <button type="button" data-preset='{"category":"skis"}'>Skis</button>
         <button type="button" data-preset='{"category":"snowboards"}'>Snowboards</button>
         <button type="button" data-preset='{"min_reference":"500","currency":"USD"}'>Originally US$500+</button>
@@ -38,7 +39,7 @@
         <div class="filter-drawer-surface">
           <div class="filter-fields">
             <label><span>Gear</span><select name="category"><option value="">All gear</option>{% for cat in categories %}<option value="{{ cat }}" {% if cat not in equipment_categories %}data-clothing="true"{% endif %} {% if cat == current_category %}selected{% endif %}>{{ cat|title }} ({{ category_counts.get(cat, 0) }})</option>{% endfor %}</select></label>
-            <label><span>My size</span><input name="size" value="{{ current_size or '' }}" placeholder="e.g. 27.5, 178, M" maxlength="40" aria-describedby="size-help"></label>
+            <label><span>My size</span><input name="size" value="{{ current_size or '' }}" placeholder="e.g. 27.5, 178, M" maxlength="120" aria-describedby="size-help"></label>
             <label><span>Minimum discount</span><select name="min_discount">{% for n in [0,10,20,30,40,50,60,70,80] %}<option value="{{ n }}" {% if n == current_min_discount|int %}selected{% endif %}>{{ n }}%{% if n == 0 %} · Any{% else %}+ off{% endif %}</option>{% endfor %}</select></label>
             <label class="sort-label">Sort by<select name="sort"><option value="discount_pct" {% if current_sort == 'discount_pct' %}selected{% endif %}>Biggest discount</option><option value="dropped" {% if current_sort == 'dropped' %}selected{% endif %}>Dropped in 24h</option><option value="top_reviewed" {% if current_sort == 'top_reviewed' %}selected{% endif %}>Top reviewed</option><option value="newest" {% if current_sort == 'newest' %}selected{% endif %}>Newly discovered</option><option value="price_low" {% if current_sort == 'price_low' %}selected{% endif %}>Price: low to high</option><option value="price_high" {% if current_sort == 'price_high' %}selected{% endif %}>Price: high to low</option></select></label>
             <div class="clothing-preference"><label class="checkbox-label"><input type="checkbox" name="include_clothing" value="1" {% if current_include_clothing %}checked{% endif %} aria-describedby="clothing-help"> Include clothing &amp; accessories</label><span id="clothing-help">Equipment only by default.</span></div>
@@ -69,6 +70,7 @@
     <span id="loading" class="htmx-indicator">Updating deals…</span>
     <div class="toolbar-controls">
       <a href="/" class="text-link" data-reset-filters>Reset</a>
+      <a href="/feeds" class="pill-control pill-link">Drop feeds</a>
       <button type="button" class="pill-control" id="save-search">Save search</button>
       <button type="button" class="pill-control" id="view-toggle" aria-pressed="false">Compact view</button>
     </div>
@@ -78,4 +80,57 @@
   <div id="deal-grid" aria-busy="false">{% include "partials/deal_cards.html" %}</div>
   {% include "partials/signup.html" %}
 </main>
+
+<dialog id="my-size-dialog" class="profile-dialog" aria-labelledby="profile-dialog-title">
+  <form method="dialog" id="my-size-form" class="profile-box">
+    <div class="profile-head">
+      <div>
+        <h2 id="profile-dialog-title">My Size</h2>
+        <p>Saved in this browser—no account needed. Combine your ski length, boot mondo, and binding or outerwear size to filter strictly in-stock matches.</p>
+      </div>
+      <button type="button" class="profile-close" id="my-size-close" aria-label="Close">
+        <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><path d="m4 4 8 8M12 4l-8 8"/></svg>
+      </button>
+    </div>
+
+    <div class="profile-section">
+      <div class="profile-section-head">
+        <span class="profile-kicker">Saved sizes</span>
+        <span class="profile-count" id="profile-selected-count">None selected</span>
+      </div>
+      <div class="profile-selected" id="profile-selected-list" aria-live="polite"></div>
+      <div class="profile-add-row">
+        <input type="text" id="profile-custom-input" maxlength="40" placeholder="Add size (e.g. 178, 27.5, 158W, M)" aria-label="Add custom size">
+        <button type="button" class="button secondary profile-add-btn" id="profile-add-btn">Add</button>
+      </div>
+    </div>
+
+    {% if available_sizes %}
+    <div class="profile-section">
+      <span class="profile-kicker">In stock in today’s snapshot</span>
+      <div class="profile-options" id="profile-options-grid">
+        {% for item in available_sizes %}
+        <button type="button" class="profile-chip" data-profile-value="{{ item.size }}" aria-pressed="false">{{ item.size }}</button>
+        {% endfor %}
+      </div>
+    </div>
+    {% endif %}
+
+    <div class="profile-section profile-feeds-box">
+      <div class="profile-section-head">
+        <span class="profile-kicker">Static price-drop feeds (RSS &amp; JSON)</span>
+        <a class="text-link" href="/feeds">All feeds</a>
+      </div>
+      <div id="profile-feeds-list" class="profile-feeds-list"></div>
+    </div>
+
+    <div class="profile-actions">
+      <button type="button" class="profile-clear" id="my-size-clear">Clear profile</button>
+      <div class="profile-actions-right">
+        <button type="button" class="button secondary" id="my-size-save-only">Save</button>
+        <button type="submit" class="button primary" id="my-size-apply">Save &amp; filter deals</button>
+      </div>
+    </div>
+  </form>
+</dialog>
 {% endblock %}

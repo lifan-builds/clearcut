@@ -57,10 +57,11 @@ async def lifespan(app: FastAPI):
     yield
 
 
-def create_app(*, enable_lifespan: bool | None = None) -> FastAPI:
+def create_app(*, enable_lifespan: bool | None = None, feeds_dir: Path | None = None) -> FastAPI:
     if enable_lifespan is None:
         enable_lifespan = not env_flag("DISABLE_APP_LIFESPAN")
     app = FastAPI(title="FreshPowder", lifespan=lifespan if enable_lifespan else None)
+    app.state.feeds_dir = feeds_dir
 
     @app.exception_handler(HTTPException)
     async def page_error(request: Request, error: HTTPException):
@@ -101,6 +102,16 @@ def create_app(*, enable_lifespan: bool | None = None) -> FastAPI:
 
     async def cdn_cache_middleware(request: Request, call_next):
         response = await call_next(request)
+        response.headers.setdefault("X-Content-Type-Options", "nosniff")
+        response.headers.setdefault("Referrer-Policy", "strict-origin-when-cross-origin")
+        if not request.url.path.startswith("/admin"):
+            response.headers.setdefault(
+                "Content-Security-Policy",
+                "default-src 'self'; img-src 'self' https:; style-src 'self'; "
+                "script-src 'self' https://unpkg.com https://static.cloudflareinsights.com; "
+                "connect-src 'self' https://cloudflareinsights.com; "
+                "object-src 'none'; base-uri 'none'; frame-ancestors 'none'",
+            )
         is_public_request = (
             auth.is_public_mode()
             and not request.cookies.get(auth.SESSION_COOKIE)

@@ -59,9 +59,12 @@ def test_build_main_bundles_existing_snapshot_without_changing_source(tmp_path, 
     fixture_database(source)
     original = source.read_bytes()
     monkeypatch.setattr(build, 'DB_DEST', source)
+    monkeypatch.setattr(build, 'STATIC_DEST', tmp_path / 'public/static')
     monkeypatch.setattr(build, 'copy_static_assets', lambda: None)
     monkeypatch.setenv('VERCEL_SKIP_DB_DOWNLOAD', '1')
     assert build.main() == 0
+    assert (tmp_path / 'public/feeds/index.json').is_file()
+    assert (tmp_path / 'public/feeds/drops.xml').is_file()
     assert source.read_bytes() == original
     assert gzip.decompress(source.with_name('deals.db.gz').read_bytes()) == original
     manifest = json.loads(source.with_name('deals.db.manifest.json').read_text())

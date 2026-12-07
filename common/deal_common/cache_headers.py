@@ -5,7 +5,7 @@ from __future__ import annotations
 from fastapi import Request, Response
 
 CDN_CACHE_CONTROL_VALUE = "public, s-maxage=86400, stale-while-revalidate=3600"
-_CACHEABLE_MEDIA_TYPES = ("text/html", "text/plain", "application/xml")
+_CACHEABLE_MEDIA_TYPES = ("text/html", "text/plain", "application/xml", "application/rss+xml", "application/feed+json")
 _DEFAULT_EXCLUDED_PREFIXES = ("/healthz", "/go", "/admin", "/invite", "/api/", "/alerts/remove", "/alerts/unsubscribe", "/static/", "/portal-static/", "/brand/")
 
 
@@ -28,6 +28,6 @@ def apply_cdn_cache_headers(
     if any(path == prefix.rstrip("/") or path.startswith(prefix) for prefix in excluded_prefixes):
         return
     media_type = response.headers.get("content-type", "").split(";", 1)[0].strip().lower()
-    if media_type not in _CACHEABLE_MEDIA_TYPES:
+    if media_type not in _CACHEABLE_MEDIA_TYPES and not (media_type == "application/json" and path.startswith("/feeds/")):
         return
     response.headers["CDN-Cache-Control"] = CDN_CACHE_CONTROL_VALUE

@@ -10,12 +10,15 @@
   <meta property="og:type" content="website">
   {% if public_url %}<link rel="canonical" href="{{ public_url }}{{ request.url.path }}"><meta property="og:url" content="{{ public_url }}{{ request.url.path }}">{% endif %}
   <meta name="theme-color" content="{{ catalog.theme_color }}">
+  <link rel="icon" type="image/svg+xml" href="{{ url_for('static', path='favicon.svg').path }}">
   <title>{% block title %}{{ catalog.name }} · Deep discounts, serious gear{% endblock %}</title>
-  <link rel="stylesheet" href="{{ url_for('static', path='catalog.css').path }}?v=12">
+  <link rel="alternate" type="application/rss+xml" title="{{ catalog.name }} · 24h Price Drops (RSS)" href="/feeds/drops.xml">
+  <link rel="alternate" type="application/feed+json" title="{{ catalog.name }} · 24h Price Drops (JSON)" href="/feeds/drops.json">
+  <link rel="stylesheet" href="{{ url_for('static', path='catalog.css').path }}?v=13">
   <link rel="stylesheet" href="{{ url_for('brand', path='brand.css').path }}?v=6">
-  <script src="{{ url_for('static', path='catalog.js').path }}?v=6" defer></script>
+  <script src="{{ url_for('static', path='catalog.js').path }}?v=7" defer></script>
 </head>
-<body id="top" class="{{ catalog.slug }}" data-catalog="{{ catalog.slug }}" data-locker-param="{{ 'platform' if catalog.formats else 'size' }}">
+<body id="top" class="{{ catalog.slug }}" data-catalog="{{ catalog.slug }}" data-locker-param="{{ 'platform' if catalog.formats else 'size' }}" data-profile-label="{{ 'My Platform' if catalog.formats else 'My Size' }}" data-feed-bucket="{{ 'platforms' if catalog.formats else 'sizes' }}">
   <a class="skip" href="#main">Skip to content</a>
 
   <header class="site-header">
@@ -52,7 +55,16 @@
           {% for k in ['category', 'brand', 'store', 'size', 'format', 'platform'] %}{% if filters.get(k) %}<input type="hidden" name="{{ k }}" value="{{ filters[k] }}">{% endif %}{% endfor %}
           {% endif %}
         </form>
-        <button type="button" class="locker-trigger" id="locker-trigger" hidden></button>
+        <button type="button" class="my-size-trigger" id="my-size-trigger" aria-haspopup="dialog" aria-controls="my-size-dialog" aria-label="{{ 'My Size and Battery Platform profile' if catalog.formats else 'My Size profile' }}">
+          <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            {% if catalog.formats %}
+            <rect x="2" y="4.5" width="11" height="7" rx="1.5"/><path d="M13 6.8h1.5v2.4H13M6.5 6.5 5 8.3h2.2L5.8 10"/>
+            {% else %}
+            <path d="M2.5 11.5 11.5 2.5l2 2-9 9-2-2zM6.5 7.5l1.2 1.2M8.8 5.2l1.2 1.2"/>
+            {% endif %}
+          </svg>
+          <span id="my-size-trigger-label">{{ 'My Platform' if catalog.formats else 'My Size' }}</span>
+        </button>
         <a class="nav-pill" href="/sources">Shops</a>
       </div>
     </div>
@@ -75,6 +87,7 @@
           <a href="{{ net.tools }}/">Bench Drop</a>
           <a href="{{ net.camp }}/">Highline</a>
           <a href="{{ net.watersports }}/">Tideline</a>
+          <a href="/feeds">Price-drop feeds</a>
           <a href="/sources">Tracked shops</a>
           <a class="back-top" href="#top">Top<svg width="12" height="12" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><path d="M8 12.5v-9M4.5 7 8 3.5 11.5 7"/></svg></a>
         </div>

@@ -30,10 +30,10 @@ for rel in (
 BASE_RELEASE_URL = "https://github.com/lifan-builds/clearcut-data/releases/download/latest-data"
 SNAPSHOT_FILES = ("deals.db", "cycling.db", "tools.db", "camp.db", "watersports.db")
 SHARED_CATALOG_MODULES = {
-    "cycling.db": "cycling_deals.catalog",
-    "tools.db": "tool_deals.catalog",
-    "camp.db": "camp_deals.catalog",
-    "watersports.db": "water_deals.catalog",
+    "cycling.db": ("cycling_deals.catalog", "CYCLING_SITE_URL", "https://bigring.clifan.com"),
+    "tools.db": ("tool_deals.catalog", "TOOLS_SITE_URL", "https://benchdrop.clifan.com"),
+    "camp.db": ("camp_deals.catalog", "CAMP_SITE_URL", "https://highline.clifan.com"),
+    "watersports.db": ("water_deals.catalog", "WATER_SITE_URL", "https://tideline.clifan.com"),
 }
 
 
@@ -54,8 +54,9 @@ def _download(url: str, dest: Path, token: str = "") -> None:
         raise
 
 
-def _prepare_deals_db(path: Path) -> None:
+def _prepare_deals_db(path: Path, feeds_root: Path) -> None:
     from aggregator.db import init_db, repair_deal_categories
+    from aggregator.feeds import build_freshpowder_feeds
     from aggregator.reviews import compute_and_store_deal_reviews
 
     asyncio.run(init_db(path))
@@ -83,48 +84,71 @@ def _prepare_deals_db(path: Path) -> None:
         )
         conn.commit()
         conn.execute("VACUUM")
-    print(f"[render_prepare] deals.db compacted to {path.stat().st_size:,} bytes", flush=True)
+    manifest = build_freshpowder_feeds(
+        path,
+        feeds_root / "fresh-powder",
+        public_url=os.environ.get("SNOW_SITE_URL", "https://freshpowder.clifan.com"),
+    )
+    print(
+        f"[render_prepare] deals.db compacted to {path.stat().st_size:,} bytes; "
+        f"built {manifest['feeds_generated']} static feeds ({manifest['all_drops']['count']} drops, "
+        f"{manifest['new_lows']['count']} new lows)",
+        flush=True,
+    )
 
 
-def _prepare_shared_catalog_db(path: Path, module_name: str) -> None:
+def _prepare_shared_catalog_db(path: Path, module_name: str, public_url: str, feeds_root: Path) -> None:
+    from deal_common.catalog.feeds import build_catalog_feeds
+    from deal_common.catalog.storage import read_sources
+
     catalog = __import__(module_name, fromlist=["CATALOG"]).CATALOG
     reconcile = catalog.reconcile_product
     size_re = re.compile(catalog.size_value_pattern, re.IGNORECASE) if catalog.size_value_pattern else None
-    if reconcile is None and size_re is None:
-        return
     updated_rows = 0
-    with sqlite3.connect(path) as conn:
-        rows = conn.execute("SELECT name, products FROM sources").fetchall()
-        for source_name, raw_products in rows:
-            products = json.loads(raw_products)
-            changed = False
-            next_products = []
-            for product in products:
-                reconciled = reconcile(product) if reconcile else product
-                if reconciled is None:
-                    changed = True
-                    continue
-                if reconciled is not product:
-                    changed = True
-                if size_re is not None:
-                    offers = []
-                    for offer in reconciled.get("offers") or ():
-                        sz = offer.get("size")
-                        if sz and not size_re.fullmatch(str(sz).strip()):
-                            offer = {**offer, "size": None}
-                            changed = True
-                        offers.append(offer)
-                    if changed:
-                        reconciled = {**reconciled, "offers": offers}
-                next_products.append(reconciled)
-            if changed:
-                conn.execute(
-                    "UPDATE sources SET products=? WHERE name=?",
-                    (json.dumps(next_products, allow_nan=False), source_name),
-                )
-                updated_rows += 1
-        conn.commit()
-    print(f"[render_prepare] {path.name}: reconciled {updated_rows} sources ({path.stat().st_size:,} bytes)", flush=True)
+    if reconcile is not None or size_re is not None:
+        with sqlite3.connect(path) as conn:
+            rows = conn.execute("SELECT name, products FROM sources").fetchall()
+            for source_name, raw_products in rows:
+                products = json.loads(raw_products)
+                changed = False
+                next_products = []
+                for product in products:
+                    reconciled = reconcile(product) if reconcile else product
+                    if reconciled is None:
+                        changed = True
+                        continue
+                    if reconciled is not product:
+                        changed = True
+                    if size_re is not None:
+                        offers = []
+                        for offer in reconciled.get("offers") or ():
+                            sz = offer.get("size")
+                            if sz and not size_re.fullmatch(str(sz).strip()):
+                                offer = {**offer, "size": None}
+                                changed = True
+                            offers.append(offer)
+                        if changed:
+                            reconciled = {**reconciled, "offers": offers}
+                    next_products.append(reconciled)
+                if changed:
+                    conn.execute(
+                        "UPDATE sources SET products=? WHERE name=?",
+                        (json.dumps(next_products, allow_nan=False), source_name),
+                    )
+                    updated_rows += 1
+            conn.commit()
+    manifest = build_catalog_feeds(
+        catalog,
+        read_sources(path, catalog.slug),
+        feeds_root / catalog.slug,
+        public_url=public_url,
+    )
+    print(
+        f"[render_prepare] {path.name}: reconciled {updated_rows} sources ({path.stat().st_size:,} bytes); "
+        f"built {manifest['feeds_generated']} static feeds ({manifest['all_drops']['count']} drops, "
+        f"{manifest['new_lows']['count']} new lows)",
+        flush=True,
+    )
 
 
 def main() -> int:
@@ -133,6 +157,7 @@ def main() -> int:
     args = parser.parse_args()
     token = os.environ.get("DATA_REPO_TOKEN") or os.environ.get("GITHUB_TOKEN") or ""
     base_url = os.environ.get("CLEARCUT_RELEASE_URL", BASE_RELEASE_URL).rstrip("/")
+    feeds_root = args.output / "feeds"
 
     for filename in SNAPSHOT_FILES:
         dest = args.output / filename
@@ -140,9 +165,10 @@ def main() -> int:
         print(f"[render_prepare] Downloading {url}", flush=True)
         _download(url, dest, token=token)
         if filename == "deals.db":
-            _prepare_deals_db(dest)
+            _prepare_deals_db(dest, feeds_root)
         elif filename in SHARED_CATALOG_MODULES:
-            _prepare_shared_catalog_db(dest, SHARED_CATALOG_MODULES[filename])
+            module_name, env_url, default_url = SHARED_CATALOG_MODULES[filename]
+            _prepare_shared_catalog_db(dest, module_name, os.environ.get(env_url, default_url), feeds_root)
         else:
             print(f"[render_prepare] {filename}: {dest.stat().st_size:,} bytes", flush=True)
     return 0

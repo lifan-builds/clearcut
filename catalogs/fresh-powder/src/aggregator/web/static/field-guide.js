@@ -1,5 +1,12 @@
 /* Progressive enhancement; links and forms remain usable without JavaScript. */
 const form = document.getElementById("filters");
+document.addEventListener("error", (event) => {
+  const img = event.target;
+  if (img instanceof HTMLImageElement && img.dataset.fallback) {
+    img.hidden = true;
+    if (img.nextElementSibling) img.nextElementSibling.hidden = false;
+  }
+}, true);
 function showToast(message) {
   const box = document.getElementById("toast-container");
   if (!box) return;
@@ -104,7 +111,7 @@ if (form) {
       "/" + (params.size ? "?" + params.toString() : ""),
     );
     syncPresets();
-    if (typeof syncSnowLocker === "function") syncSnowLocker();
+    if (typeof syncSnowProfileChrome === "function") syncSnowProfileChrome();
   });
   for (const name of ["htmx:responseError", "htmx:sendError"])
     document.body.addEventListener(name, () => {
@@ -215,6 +222,25 @@ if (siteHeader) {
   syncHeader();
 }
 document.addEventListener("click", async (event) => {
+  const copyBtn = event.target.closest("[data-copy-url]");
+  if (copyBtn) {
+    const raw = copyBtn.dataset.copyUrl || "";
+    const abs = raw.startsWith("/") ? `${location.origin}${raw}` : raw;
+    try {
+      await navigator.clipboard.writeText(abs);
+      const original = copyBtn.textContent;
+      copyBtn.textContent = "Copied";
+      copyBtn.classList.add("is-copied");
+      setTimeout(() => {
+        copyBtn.textContent = original;
+        copyBtn.classList.remove("is-copied");
+      }, 1500);
+      showToast("Feed URL copied.");
+    } catch (_) {
+      showToast("Copy the feed link directly.");
+    }
+    return;
+  }
   const share = event.target.closest(".share-btn");
   if (share) {
     try {
@@ -376,36 +402,343 @@ if (form) {
     } catch (_) { showToast('This browser could not save the search. Bookmark this page instead.'); }
   });
   renderSaved();
+}
 
-  const snowLockerBtn = document.getElementById('snow-locker-btn');
-  function syncSnowLocker() {
-    if (!snowLockerBtn) return;
-    let locker = {};
-    try { locker = JSON.parse(localStorage.getItem('clearcut-locker') || '{}') || {}; } catch (_) {}
-    const cur = (form.elements.size?.value || '').trim();
-    const savedSz = (locker.snow || '').trim();
-    if (savedSz && cur !== savedSz) {
-      snowLockerBtn.hidden = false;
-      snowLockerBtn.textContent = 'My Locker: ' + savedSz;
-      snowLockerBtn.onclick = () => {
-        form.elements.size.value = savedSz;
-        refreshDeals();
-        syncSnowLocker();
-      };
-    } else if (cur && cur !== savedSz) {
-      snowLockerBtn.hidden = false;
-      snowLockerBtn.textContent = 'Save ' + cur + ' to Locker';
-      snowLockerBtn.onclick = () => {
-        try {
-          locker.snow = cur;
-          localStorage.setItem('clearcut-locker', JSON.stringify(locker));
-          snowLockerBtn.textContent = 'Saved: ' + cur;
-        } catch (_) {}
-      };
+// Zero-login My Size profile persisted in localStorage + static RSS/JSON feed discovery.
+let syncSnowProfileChrome = () => {};
+(() => {
+  const LOCKER_KEY = "clearcut-locker";
+  const PROFILE_KEY = "clearcut-my-size:snow";
+  const SIZE_ALIASES = {
+    "xx-small": "xxs", xxsmall: "xxs", "2x-small": "xxs", "2xs": "xxs",
+    "x-small": "xs", "extra-small": "xs", xsmall: "xs", extrasmall: "xs",
+    small: "s", sm: "s", medium: "m", md: "m", large: "l", lg: "l",
+    "extra-large": "xl", "x-large": "xl", xlarge: "xl", extralarge: "xl",
+    "xx-large": "xxl", xxlarge: "xxl", "extra-extra-large": "xxl", "2x-large": "xxl", "2xl": "xxl",
+    "xxx-large": "xxxl", xxxlarge: "xxxl", "3x-large": "xxxl", "3xl": "xxxl",
+  };
+
+  function normValue(raw) {
+    return String(raw || "").trim().replace(/\s+/g, " ");
+  }
+  function normSizeKey(raw) {
+    let v = normValue(raw).toLowerCase().replace(/\s+/g, "");
+    v = v.replace(/^mondo(?=\d)/, "");
+    v = v.replace(/(?<=\d)(?:mondopoint|mondo|mp)$/, "");
+    v = v.replace(/^(\d{3})(?:(?:cm)?wide|wcm)$/, "$1w");
+    v = v.replace(/(cm|mondo)$/, "");
+    return SIZE_ALIASES[v] || v;
+  }
+  function feedSlug(raw) {
+    return normSizeKey(raw).replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 64);
+  }
+  function parseSizes(raw) {
+    const out = [];
+    const seen = new Set();
+    for (const part of String(raw || "").split(/[,|]+/)) {
+      const cleaned = normValue(part);
+      if (!cleaned) continue;
+      const k = normSizeKey(cleaned);
+      if (!k || seen.has(k)) continue;
+      seen.add(k);
+      out.push(cleaned);
+      if (out.length >= 12) break;
+    }
+    return out;
+  }
+  function readProfile() {
+    let values = [];
+    try {
+      const stored = JSON.parse(localStorage.getItem(PROFILE_KEY) || "null");
+      if (stored && Array.isArray(stored.values)) values = parseSizes(stored.values.join(","));
+    } catch (_) {}
+    if (!values.length) {
+      try {
+        const locker = JSON.parse(localStorage.getItem(LOCKER_KEY) || "{}") || {};
+        if (typeof locker.snow === "string" && locker.snow.trim()) values = parseSizes(locker.snow);
+      } catch (_) {}
+    }
+    return values;
+  }
+  function writeProfile(values) {
+    const clean = parseSizes((values || []).join(","));
+    try {
+      if (clean.length) localStorage.setItem(PROFILE_KEY, JSON.stringify({ values: clean }));
+      else localStorage.removeItem(PROFILE_KEY);
+      const locker = JSON.parse(localStorage.getItem(LOCKER_KEY) || "{}") || {};
+      if (clean.length) locker.snow = clean.join(", ");
+      else delete locker.snow;
+      localStorage.setItem(LOCKER_KEY, JSON.stringify(locker));
+    } catch (_) {}
+    return clean;
+  }
+  function summarize(values) {
+    if (!values.length) return "";
+    if (values.length <= 2) return values.join(", ");
+    return `${values[0]}, ${values[1]} +${values.length - 2}`;
+  }
+  function makeCrossSvg() {
+    const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+    svg.setAttribute("viewBox", "0 0 16 16");
+    svg.setAttribute("width", "12");
+    svg.setAttribute("height", "12");
+    svg.setAttribute("aria-hidden", "true");
+    const path = document.createElementNS(svg.namespaceURI, "path");
+    path.setAttribute("d", "m4 4 8 8M12 4l-8 8");
+    path.setAttribute("stroke", "currentColor");
+    path.setAttribute("stroke-width", "1.8");
+    path.setAttribute("stroke-linecap", "round");
+    path.setAttribute("fill", "none");
+    svg.append(path);
+    return svg;
+  }
+
+  const triggerBtn = document.getElementById("my-size-trigger");
+  const triggerLabel = document.getElementById("my-size-trigger-label");
+  const quickPill = document.getElementById("my-size-quick");
+  const dialog = document.getElementById("my-size-dialog");
+  const profileForm = document.getElementById("my-size-form");
+  const closeBtn = document.getElementById("my-size-close");
+  const clearBtn = document.getElementById("my-size-clear");
+  const saveOnlyBtn = document.getElementById("my-size-save-only");
+  const customInput = document.getElementById("profile-custom-input");
+  const addBtn = document.getElementById("profile-add-btn");
+  const selectedList = document.getElementById("profile-selected-list");
+  const selectedCount = document.getElementById("profile-selected-count");
+  const optionsGrid = document.getElementById("profile-options-grid");
+  const feedsBox = document.getElementById("profile-feeds-list");
+
+  let draft = readProfile();
+  let feedManifest = null;
+  let manifestLoaded = false;
+
+  function activeSizeValue() {
+    if (form?.elements.size) return form.elements.size.value || "";
+    return new URLSearchParams(location.search).get("size") || "";
+  }
+  function isProfileApplied(values) {
+    if (!values.length) return false;
+    const active = parseSizes(activeSizeValue());
+    return (
+      active.length === values.length &&
+      values.every((v) => active.some((a) => normSizeKey(a) === normSizeKey(v)))
+    );
+  }
+  function applySizes(values, enabled) {
+    const next = enabled && values.length ? values.join(",") : "";
+    if (form?.elements.size) {
+      form.elements.size.value = next;
+      refreshDeals();
+      syncSnowProfileChrome();
     } else {
-      snowLockerBtn.hidden = true;
+      const qs = next ? `?${new URLSearchParams({ size: next }).toString()}` : "";
+      location.href = `/${qs}`;
     }
   }
-  form.elements.size?.addEventListener('input', syncSnowLocker);
-  syncSnowLocker();
-}
+
+  syncSnowProfileChrome = () => {
+    const savedValues = readProfile();
+    const summary = summarize(savedValues);
+    const applied = isProfileApplied(savedValues);
+    if (triggerBtn && triggerLabel) {
+      triggerBtn.classList.toggle("has-profile", Boolean(summary));
+      triggerBtn.classList.toggle("is-active", applied);
+      triggerLabel.textContent = summary ? `My Size · ${summary}` : "My Size";
+    }
+    if (quickPill) {
+      if (summary) {
+        quickPill.hidden = false;
+        quickPill.textContent = applied ? `My Size: ${summary}` : `My Size · ${summary}`;
+        quickPill.classList.toggle("active", applied);
+        quickPill.setAttribute("aria-pressed", String(applied));
+      } else {
+        quickPill.hidden = true;
+      }
+    }
+  };
+
+  function renderProfileFeeds() {
+    if (!feedsBox) return;
+    feedsBox.replaceChildren();
+    const rows = [
+      {
+        title: "All 24h price drops",
+        meta: feedManifest ? `${feedManifest.all_drops?.count ?? 0} drops · ${feedManifest.new_lows?.count ?? 0} new lows` : "Full catalog drops",
+        rss: "/feeds/drops.xml",
+        json: "/feeds/drops.json",
+      },
+    ];
+    const manifestBySlug = new Map();
+    if (feedManifest && Array.isArray(feedManifest.profiles)) {
+      for (const entry of feedManifest.profiles) manifestBySlug.set(entry.slug, entry);
+    }
+    for (const val of draft) {
+      const s = feedSlug(val);
+      if (!s) continue;
+      const entry = manifestBySlug.get(s);
+      if (feedManifest && !entry) continue;
+      rows.push({
+        title: `Size ${val} drops`,
+        meta: entry
+          ? `${entry.drop_count} drop${entry.drop_count === 1 ? "" : "s"} · ${entry.active_deals} active`
+          : `Static size ${val} drop feed`,
+        rss: entry ? entry.rss : `/feeds/sizes/${s}.xml`,
+        json: entry ? entry.json : `/feeds/sizes/${s}.json`,
+      });
+    }
+    for (const row of rows) {
+      const el = document.createElement("div");
+      el.className = "profile-feed-row";
+      const copy = document.createElement("div");
+      const strong = document.createElement("strong");
+      strong.textContent = row.title;
+      const sub = document.createElement("span");
+      sub.textContent = row.meta;
+      copy.append(strong, sub);
+      const actions = document.createElement("div");
+      actions.className = "feed-links";
+      const rssLink = document.createElement("a");
+      rssLink.className = "feed-pill";
+      rssLink.href = row.rss;
+      rssLink.textContent = "RSS";
+      const jsonLink = document.createElement("a");
+      jsonLink.className = "feed-pill";
+      jsonLink.href = row.json;
+      jsonLink.textContent = "JSON";
+      const copyBtn = document.createElement("button");
+      copyBtn.type = "button";
+      copyBtn.className = "feed-copy-btn";
+      copyBtn.dataset.copyUrl = row.rss;
+      copyBtn.textContent = "Copy";
+      actions.append(rssLink, jsonLink, copyBtn);
+      el.append(copy, actions);
+      feedsBox.append(el);
+    }
+  }
+
+  function renderDialog() {
+    if (!selectedList) return;
+    selectedList.replaceChildren();
+    if (selectedCount) selectedCount.textContent = draft.length ? `${draft.length} selected` : "None selected";
+    if (!draft.length) {
+      const hint = document.createElement("span");
+      hint.className = "profile-empty-hint";
+      hint.textContent = "Pick one or more sizes below or add your exact ski, boot, or outerwear size.";
+      selectedList.append(hint);
+    } else {
+      draft.forEach((val, idx) => {
+        const pill = document.createElement("span");
+        pill.className = "profile-selected-pill";
+        const label = document.createElement("span");
+        label.textContent = val;
+        const remove = document.createElement("button");
+        remove.type = "button";
+        remove.setAttribute("aria-label", `Remove ${val}`);
+        remove.append(makeCrossSvg());
+        remove.addEventListener("click", () => {
+          draft.splice(idx, 1);
+          renderDialog();
+        });
+        pill.append(label, remove);
+        selectedList.append(pill);
+      });
+    }
+    if (optionsGrid) {
+      const activeKeys = new Set(draft.map(normSizeKey));
+      optionsGrid.querySelectorAll("[data-profile-value]").forEach((btn) => {
+        const selected = activeKeys.has(normSizeKey(btn.dataset.profileValue));
+        btn.classList.toggle("is-selected", selected);
+        btn.setAttribute("aria-pressed", String(selected));
+      });
+    }
+    renderProfileFeeds();
+  }
+
+  function addCustomValue() {
+    if (!customInput) return;
+    const incoming = parseSizes(customInput.value);
+    if (!incoming.length) return;
+    draft = parseSizes([...draft, ...incoming].join(","));
+    customInput.value = "";
+    renderDialog();
+  }
+
+  function loadManifestOnce() {
+    if (manifestLoaded) return;
+    manifestLoaded = true;
+    fetch("/feeds/index.json", { headers: { Accept: "application/json" } })
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data) => {
+        if (data && typeof data === "object") {
+          feedManifest = data;
+          renderProfileFeeds();
+        }
+      })
+      .catch(() => {});
+  }
+
+  triggerBtn?.addEventListener("click", () => {
+    if (!dialog) {
+      const savedValues = readProfile();
+      applySizes(savedValues, Boolean(savedValues.length));
+      return;
+    }
+    draft = readProfile();
+    renderDialog();
+    loadManifestOnce();
+    dialog.showModal();
+  });
+
+  quickPill?.addEventListener("click", () => {
+    const savedValues = readProfile();
+    applySizes(savedValues, !isProfileApplied(savedValues));
+  });
+
+  optionsGrid?.addEventListener("click", (event) => {
+    const chip = event.target.closest("[data-profile-value]");
+    if (!chip) return;
+    const val = normValue(chip.dataset.profileValue);
+    const key = normSizeKey(val);
+    const idx = draft.findIndex((item) => normSizeKey(item) === key);
+    if (idx >= 0) draft.splice(idx, 1);
+    else if (draft.length < 12) draft.push(val);
+    renderDialog();
+  });
+
+  addBtn?.addEventListener("click", addCustomValue);
+  customInput?.addEventListener("keydown", (event) => {
+    if (event.key === "Enter") {
+      event.preventDefault();
+      addCustomValue();
+    }
+  });
+  closeBtn?.addEventListener("click", () => dialog?.close());
+  dialog?.addEventListener("click", (event) => {
+    if (event.target === dialog) dialog.close();
+  });
+  clearBtn?.addEventListener("click", () => {
+    const previous = readProfile();
+    draft = writeProfile([]);
+    syncSnowProfileChrome();
+    renderDialog();
+    dialog?.close();
+    if (isProfileApplied(previous)) applySizes([], false);
+    showToast("My Size profile cleared.");
+  });
+  saveOnlyBtn?.addEventListener("click", () => {
+    addCustomValue();
+    draft = writeProfile(draft);
+    syncSnowProfileChrome();
+    dialog?.close();
+    showToast("My Size profile saved in this browser.");
+  });
+  profileForm?.addEventListener("submit", () => {
+    addCustomValue();
+    const savedValues = writeProfile(draft);
+    syncSnowProfileChrome();
+    applySizes(savedValues, Boolean(savedValues.length));
+  });
+
+  form?.elements.size?.addEventListener("input", syncSnowProfileChrome);
+  syncSnowProfileChrome();
+})();

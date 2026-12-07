@@ -1,5 +1,5 @@
 """Persist selectable offers and select a matching offer before sorting/pagination."""
-from deal_common.offers import size_key
+from deal_common.offers import parse_size_list, size_key
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS deal_offers (
@@ -60,9 +60,14 @@ def selection_sql(*, size='', size_min=None, size_max=None, min_price=0, max_pri
         if value:
             conditions.append(sql)
             params.append(value)
-    if size:
+    size_keys = [size_key(item) for item in parse_size_list(size)]
+    if len(size_keys) == 1:
         conditions.extend(['o.size_key = ?', "o.availability = 'in_stock'"])
-        params.append(size_key(size))
+        params.append(size_keys[0])
+    elif len(size_keys) > 1:
+        placeholders = ', '.join('?' for _ in size_keys)
+        conditions.extend([f'o.size_key IN ({placeholders})', "o.availability = 'in_stock'"])
+        params.extend(size_keys)
     if size_min is not None or size_max is not None:
         conditions.append("matches_length(o.size, ?, ?) = 1 AND d.category IN ('skis', 'snowboards')")
         params.extend([size_min, size_max])

@@ -2,22 +2,34 @@
 
 from __future__ import annotations
 
+import json
+import os
 import sqlite3
 from datetime import UTC, datetime, timedelta
+from pathlib import Path
 from typing import Annotated
 from urllib.parse import urlencode
 from xml.sax.saxutils import escape
 
 import aiosqlite
+from deal_common.feeds import resolve_static_feed_file
 from fastapi import APIRouter, HTTPException, Query, Request
-from fastapi.responses import HTMLResponse, JSONResponse, PlainTextResponse, Response
+from fastapi.responses import (
+    FileResponse,
+    HTMLResponse,
+    JSONResponse,
+    PlainTextResponse,
+    Response,
+)
 from pydantic import BeforeValidator
 
+from aggregator import db as db_module
 from aggregator.auth import is_public_mode, require_invite
 from aggregator.comparisons import INDEXABLE_BRANDS, PRODUCTS
 from aggregator.config import CATEGORY_RULES, EQUIPMENT_CATEGORIES, STORES
 from aggregator.db import (
     count_with_length,
+    get_available_sizes,
     get_brands,
     get_category_counts,
     query_deals,
@@ -33,6 +45,27 @@ router = APIRouter()
 
 TAX_FREE_STORES = {s.name for s in STORES if s.tax_free}
 STORE_DOMAINS = {s.name: s.domain for s in STORES}
+_REPO_ROOT = Path(__file__).resolve().parents[5]
+
+
+def _feeds_root(request: Request | None = None) -> Path | None:
+    if request is not None:
+        state_dir = getattr(request.app.state, "feeds_dir", None)
+        if state_dir is not None:
+            candidate = Path(state_dir)
+            return candidate if candidate.is_dir() else None
+    configured = os.environ.get("CLEARCUT_FEEDS_DIR", "").strip()
+    if configured:
+        candidate = Path(configured)
+        return candidate if candidate.is_dir() else None
+    for candidate in (
+        db_module.DB_PATH.parent / "feeds" / "fresh-powder",
+        db_module.DB_PATH.parent / "feeds",
+        _REPO_ROOT / "public" / "feeds",
+    ):
+        if candidate.is_dir():
+            return candidate
+    return None
 
 
 async def _build_store_statuses() -> list[dict]:
@@ -201,7 +234,7 @@ async def index(
     min_price: Price = 0,
     min_reference: Price = 0,
     year_from: Year = None,
-    size: str = Query("", max_length=40),
+    size: str = Query("", max_length=120),
     max_price: Price = 0,
     sort: str = Query("discount_pct", alias="sort"),
     tax_free: str = Query("", alias="tax_free"),
@@ -228,6 +261,7 @@ async def index(
         reviewed=reviewed, currency=currency, include_clothing=include_clothing, offset=offset, count=False,
     )
     brands = await get_brands()
+    available_sizes = await get_available_sizes(limit=48)
     length_count = await count_with_length()
     category_counts = await get_category_counts()
     store_context = await _store_filter_context(
@@ -249,6 +283,7 @@ async def index(
             "categories": list(dict.fromkeys(cat for cat, _ in CATEGORY_RULES if cat != "boots")),
             **store_context,
             "brands": brands,
+            "available_sizes": available_sizes,
             "tax_free_stores": TAX_FREE_STORES,
             "cad_stores": CAD_STORES,
             "category_counts": category_counts,
@@ -341,7 +376,7 @@ async def deals_fragment(
     min_price: Price = 0,
     min_reference: Price = 0,
     year_from: Year = None,
-    size: str = Query("", max_length=40),
+    size: str = Query("", max_length=120),
     max_price: Price = 0,
     sort: str = Query("discount_pct", alias="sort"),
     tax_free: str = Query("", alias="tax_free"),
@@ -458,7 +493,7 @@ async def sitemap():
     if not is_public_mode():
         raise HTTPException(404)
     from aggregator.web.guides import GUIDES
-    paths = ["/", "/alerts", "/status", "/privacy", "/products", "/how-it-works", "/guides", "/about"]
+    paths = ["/", "/alerts", "/feeds", "/status", "/privacy", "/products", "/how-it-works", "/guides", "/about"]
     paths += ["/guides/" + slug for slug in GUIDES]
     paths += ["/gear/" + slug for slug in CATEGORIES]
     paths += ["/products/" + slug for slug in PRODUCTS]
@@ -466,6 +501,39 @@ async def sitemap():
     body = '<?xml version="1.0" encoding="UTF-8"?><urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">'
     body += "".join("<url><loc>" + escape(site_url() + path) + "</loc></url>" for path in paths)
     return Response(body + "</urlset>", media_type="application/xml")
+
+
+@router.get("/feeds", response_class=HTMLResponse)
+async def feeds_page(request: Request):
+    root = _feeds_root(request)
+    manifest = None
+    if root is not None and (root / "index.json").is_file():
+        try:
+            manifest = json.loads((root / "index.json").read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            manifest = None
+    return templates.TemplateResponse(
+        request=request,
+        name="feeds.html",
+        context={
+            "page_title": "Static Price-Drop Feeds (RSS & JSON) | FreshPowder",
+            "page_description": "Zero-login size-filtered RSS and JSON price-drop feeds rebuilt daily from verified ski and snowboard snapshots.",
+            "manifest": manifest,
+        },
+    )
+
+
+@router.get("/feeds/{feed_path:path}")
+async def static_feed(request: Request, feed_path: str):
+    resolved = resolve_static_feed_file(_feeds_root(request), feed_path)
+    if resolved is None:
+        raise HTTPException(404, "Feed not found")
+    file_path, media_type = resolved
+    return FileResponse(
+        file_path,
+        media_type=media_type,
+        headers={"Cache-Control": "public, max-age=3600, stale-while-revalidate=3600"},
+    )
 
 
 @router.get("/privacy", response_class=HTMLResponse)

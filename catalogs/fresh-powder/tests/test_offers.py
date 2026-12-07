@@ -185,7 +185,7 @@ def test_size_filter_full_page_partial_and_pagination_agree(tmp_path, monkeypatc
     path, _ = setup_db(tmp_path)
     monkeypatch.setenv('PUBLIC_MODE','1')
     monkeypatch.setenv('DISABLE_APP_LIFESPAN','1')
-    for name in ('query_deals','get_brands','get_category_counts','count_with_length','store_status'):
+    for name in ('query_deals','get_brands','get_available_sizes','get_category_counts','count_with_length','store_status'):
         monkeypatch.setattr(routes,name,partial(getattr(db,name),db_path=path))
     with TestClient(app.create_app()) as client:
         for prefix in ('/', '/deals'):

@@ -84,3 +84,34 @@ def test_render_multi_host_routes_all_six_hosts(tmp_path, monkeypatch):
     assert 'href="/portal-static/portal.css?v=' in portal.text
     assert 'src="/portal-static/portal.js?v=' in portal.text
     assert 'src="/portal-static/img/snow-card.jpg"' in portal.text
+
+
+def test_render_multi_host_serves_prebuilt_static_feeds(tmp_path, monkeypatch):
+    spec = importlib.util.spec_from_file_location("render_app_feeds_test", ROOT / "render_app.py")
+    render_app = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(render_app)
+
+    for folder, host, catalog in (
+        ("fresh-powder", "freshpowder.clifan.com", "snow"),
+        ("cycling", "bigring.clifan.com", "cycling"),
+        ("tools", "benchdrop.clifan.com", "tools"),
+    ):
+        fdir = tmp_path / "feeds" / folder
+        fdir.mkdir(parents=True)
+        (fdir / "drops.xml").write_text('<?xml version="1.0"?><rss version="2.0"><channel/></rss>', encoding="utf-8")
+        (fdir / "index.json").write_text(f'{{"catalog":"{catalog}"}}', encoding="utf-8")
+
+    monkeypatch.setenv("PUBLIC_MODE", "1")
+    client = TestClient(render_app.create_multi_host_app(data_dir=tmp_path))
+
+    for host, catalog in (
+        ("freshpowder.clifan.com", "snow"),
+        ("bigring.clifan.com", "cycling"),
+        ("benchdrop.clifan.com", "tools"),
+    ):
+        rss = client.get("/feeds/drops.xml", headers={"host": host})
+        assert rss.status_code == 200
+        assert "application/rss+xml" in rss.headers["content-type"]
+        idx = client.get("/feeds/index.json", headers={"host": host})
+        assert idx.status_code == 200
+        assert idx.json()["catalog"] == catalog

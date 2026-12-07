@@ -1,4 +1,5 @@
 """Server-rendered catalog app with read-only snapshots and validated filters."""
+import json
 import os
 import re
 import unicodedata
@@ -10,7 +11,7 @@ from urllib.parse import urlencode
 from xml.sax.saxutils import escape
 
 from fastapi import FastAPI, HTTPException, Query, Request
-from fastapi.responses import HTMLResponse, PlainTextResponse, Response
+from fastapi.responses import FileResponse, HTMLResponse, PlainTextResponse, Response
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 
@@ -26,7 +27,8 @@ from deal_common.catalog.definition import (
 from deal_common.catalog.health import snapshot_health
 from deal_common.catalog.query import FRESHNESS_HOURS, SORTS, is_fresh, query
 from deal_common.catalog.storage import read_offer_history, read_sources
-from deal_common.offers import size_key
+from deal_common.feeds import resolve_static_feed_file
+from deal_common.offers import parse_size_list, parse_token_list, size_key
 
 ASSETS = Path(__file__).parent
 _BARE_TOOL_LABELS = frozenset({"bare tool", "bare-tool", "tool only", "tool-only"})
@@ -109,7 +111,13 @@ def card_variant_and_badges(card: dict) -> tuple[str, list[str]]:
     return variant_text, badges
 
 
-def create_app(catalog: Catalog, database: Path, *, public_url: str | None = None) -> FastAPI:
+def create_app(
+    catalog: Catalog,
+    database: Path,
+    *,
+    public_url: str | None = None,
+    feeds_dir: Path | None = None,
+) -> FastAPI:
     app = FastAPI(title=catalog.name, docs_url=None, redoc_url=None)
     app.mount("/static", StaticFiles(directory=ASSETS / "static"), name="static")
     app.mount("/brand", StaticFiles(directory=catalog.assets), name="brand")
@@ -128,6 +136,14 @@ def create_app(catalog: Catalog, database: Path, *, public_url: str | None = Non
     templates.env.filters["date"] = (
         lambda value: datetime.fromisoformat(value).strftime("%b %d, %H:%M UTC") if value else "Not yet refreshed"
     )
+
+    def _feeds_root() -> Path | None:
+        if feeds_dir is not None:
+            return feeds_dir
+        for candidate in (database.parent / "feeds" / catalog.slug, database.parent.parent / "public" / "feeds"):
+            if candidate.is_dir():
+                return candidate
+        return None
 
     configured = {source.name for source in catalog.sources}
     compiled_aliases, preferred_brands = compile_brand_aliases(catalog.brand_aliases)
@@ -189,8 +205,8 @@ def create_app(catalog: Catalog, database: Path, *, public_url: str | None = Non
     @app.get("/", response_class=HTMLResponse)
     def index(request: Request, q: str = Query("", max_length=150),
               category: str = Query("", max_length=80), brand: str = Query("", max_length=100),
-              store: str = Query("", max_length=100), size: str = Query("", max_length=80),
-              format: str = Query("", max_length=80), platform: str = Query("", max_length=80),
+              store: str = Query("", max_length=100), size: str = Query("", max_length=160),
+              format: str = Query("", max_length=80), platform: str = Query("", max_length=160),
               min_reference: float = Query(catalog.default_reference, ge=0, le=1000000),
               max_price: float = Query(0, ge=0, le=1000000),
               min_discount: float = Query(0, ge=0, le=100), stock: bool = False,
@@ -227,9 +243,13 @@ def create_app(catalog: Catalog, database: Path, *, public_url: str | None = Non
                 brand,
             )
         if size:
-            requested_size_key = size_key(size)
-            filters["size"] = next((label for label in result["facets"]["size"]
-                                    if size_key(label) == requested_size_key), size)
+            size_by_key = {size_key(label): label for label in result["facets"]["size"]}
+            resolved_sizes = [size_by_key.get(size_key(token), token) for token in parse_size_list(size)]
+            filters["size"] = ", ".join(resolved_sizes) if resolved_sizes else size
+        if platform:
+            plat_by_key = {label.casefold(): label for label in result["facets"]["platform"]}
+            resolved_plats = [plat_by_key.get(token.casefold(), token) for token in parse_token_list(platform)]
+            filters["platform"] = ", ".join(resolved_plats) if resolved_plats else platform
 
         for card in result["cards"]:
             card["history_url"] = "/history?" + urlencode({"source": card["store"], "product": card["url"],
@@ -288,15 +308,48 @@ def create_app(catalog: Catalog, database: Path, *, public_url: str | None = Non
             else:
                 display = f"{label}: {value}"
             active_filters.append({"label": display, "url": "/?" + urlencode(cleared) + "#deals"})
+        profile_param = "platform" if catalog.formats else "size"
+        profile_label = "Battery platform" if catalog.formats else catalog.size_label
+        profile_options = result["facets"]["platform"] if catalog.formats else result["facets"]["size"]
         return templates.TemplateResponse(request=request, name="index.html", context={
             "catalog": catalog, "filters": filters, "result": result, "active_filters": active_filters,
             "previous": page_url(result["page"] - 1), "next": page_url(result["page"] + 1),
             "source_count": len(catalog.sources), "freshness_hours": FRESHNESS_HOURS,
+            "profile_param": profile_param, "profile_label": profile_label,
+            "profile_options": profile_options,
             "sorts": {key: (label, "/?" + urlencode({**filters, "sort": key, "page": 1, "stock": str(stock).lower(),
                                                      **({"compare": "true"} if compare else {}),
                                                      **({"group": group} if group else {})}) + "#deals")
                       for key, label in SORTS.items()},
         })
+
+    @app.get("/feeds", response_class=HTMLResponse)
+    def feeds_directory(request: Request):
+        root = _feeds_root()
+        manifest = None
+        if root is not None and (root / "index.json").is_file():
+            try:
+                manifest = json.loads((root / "index.json").read_text(encoding="utf-8"))
+            except (OSError, ValueError):
+                manifest = None
+        return templates.TemplateResponse(request=request, name="feeds.html", context={
+            "catalog": catalog,
+            "manifest": manifest,
+            "profile_param": "platform" if catalog.formats else "size",
+            "profile_label": "Battery platform" if catalog.formats else catalog.size_label,
+        })
+
+    @app.get("/feeds/{feed_path:path}")
+    def static_feed(feed_path: str):
+        resolved = resolve_static_feed_file(_feeds_root(), feed_path)
+        if resolved is None:
+            raise HTTPException(status_code=404, detail="Feed not found")
+        file_path, media_type = resolved
+        return FileResponse(
+            file_path,
+            media_type=media_type,
+            headers={"Cache-Control": "public, max-age=3600, stale-while-revalidate=3600"},
+        )
 
     @app.get("/history", response_class=HTMLResponse)
     def history(request: Request, source: str = Query(..., max_length=100),
@@ -351,7 +404,7 @@ def create_app(catalog: Catalog, database: Path, *, public_url: str | None = Non
     @app.get("/sitemap.xml")
     def sitemap():
         base = escape(base_url) if base_url else ""
-        entries = "".join(f"<url><loc>{base}{path}</loc></url>" for path in ("/", "/sources")) if base else ""
+        entries = "".join(f"<url><loc>{base}{path}</loc></url>" for path in ("/", "/sources", "/feeds")) if base else ""
         return Response('<?xml version="1.0" encoding="UTF-8"?>'
                         '<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">'
                         + entries + '</urlset>', media_type="application/xml")
