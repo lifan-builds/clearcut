@@ -6,6 +6,7 @@ import re
 import sqlite3
 import sys
 import tempfile
+from contextlib import closing
 from pathlib import Path
 
 import httpx
@@ -72,7 +73,7 @@ def restore(catalog: str, destination: Path, *, bootstrap=False, transport=None,
                 raise ValueError("Snapshot byte length does not match release asset metadata")
             if actual_digest.hexdigest() != expected_digest:
                 raise ValueError("Snapshot SHA-256 does not match release asset metadata")
-            with sqlite3.connect(candidate.resolve().as_uri() + "?mode=ro", uri=True) as db:
+            with closing(sqlite3.connect(candidate.resolve().as_uri() + "?mode=ro", uri=True)) as db:
                 if db.execute("PRAGMA quick_check").fetchone()[0] != "ok":
                     raise ValueError("Snapshot failed integrity check")
             if not read_sources(candidate, catalog):

@@ -52,7 +52,13 @@ jobs:
 
   scrape-shopify:
     if: ${{ github.event_name != 'workflow_dispatch' || inputs.stores == '' }}
-    runs-on: ubuntu-latest
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: bash
+    env:
+      PYTHONUTF8: "1"
+      PYTHONIOENCODING: "utf-8"
     timeout-minutes: 45
     strategy:
       fail-fast: false
@@ -79,7 +85,13 @@ jobs:
   retry-shopify:
     needs: [scrape-shopify]
     if: ${{ (github.event_name != 'workflow_dispatch' || inputs.stores == '') && always() && !cancelled() }}
-    runs-on: ubuntu-latest
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: bash
+    env:
+      PYTHONUTF8: "1"
+      PYTHONIOENCODING: "utf-8"
     timeout-minutes: 30
     strategy:
       fail-fast: false

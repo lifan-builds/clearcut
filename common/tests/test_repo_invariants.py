@@ -71,3 +71,20 @@ def test_shopify_user_agent_never_spoofs_chrome() -> None:
     lowered = SHOPIFY_USER_AGENT.lower()
     assert "chrome/" not in lowered
     assert "mozilla/5.0" not in lowered
+
+
+def test_shopify_http_refresh_jobs_use_windows_bash_and_utf8() -> None:
+    workflows = REPO_ROOT / ".github" / "workflows"
+    for filename, jobs in (
+        ("scrape.yml", ("scrape-shopify", "retry-shopify")),
+        ("catalog-refresh.yml", ("refresh",)),
+    ):
+        workflow = (workflows / filename).read_text(encoding="utf-8")
+        for job in jobs:
+            body = workflow.split(f"\n  {job}:\n", 1)[1].split("    steps:\n", 1)[0]
+            assert "    runs-on: windows-latest\n" in body
+            assert "    defaults:\n      run:\n        shell: bash\n" in body
+            assert '      PYTHONUTF8: "1"\n' in body
+
+    restore = (REPO_ROOT / "scripts" / "restore_catalog.py").read_text(encoding="utf-8")
+    assert "with closing(sqlite3.connect(" in restore
