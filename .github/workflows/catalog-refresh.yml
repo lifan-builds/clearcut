@@ -105,6 +105,15 @@ jobs:
       - name: Audit selected offers against merchant endpoints
         if: steps.eval.outputs.needs_retry != 'true'
         run: python scripts/audit_merchants.py --catalog ${{ matrix.catalog }} --database "$RUNNER_TEMP/catalog.db" --output "$RUNNER_TEMP/merchant-audit.json" --seed "$(date -u +%Y%m%d)"
+      - name: Report scraper health telemetry
+        if: always()
+        continue-on-error: true
+        env:
+          METRICS_INGEST_TOKEN: ${{ secrets.METRICS_INGEST_TOKEN }}
+        run: |
+          if [ -f "$RUNNER_TEMP/catalog.db" ]; then
+            python scripts/report_scraper_health.py --catalog ${{ matrix.catalog }} --database "$RUNNER_TEMP/catalog.db" --post
+          fi
       - name: Prepare read-only site and snapshot report
         if: steps.eval.outputs.needs_retry != 'true'
         run: |
@@ -190,6 +199,12 @@ jobs:
       - name: Audit selected offers against merchant endpoints
         if: steps.check.outputs.needs_retry == 'true'
         run: python scripts/audit_merchants.py --catalog ${{ matrix.catalog }} --database "$RUNNER_TEMP/catalog.db" --output "$RUNNER_TEMP/merchant-audit.json" --seed "$(date -u +%Y%m%d)"
+      - name: Report scraper health telemetry (retry)
+        if: always() && steps.check.outputs.needs_retry == 'true'
+        continue-on-error: true
+        env:
+          METRICS_INGEST_TOKEN: ${{ secrets.METRICS_INGEST_TOKEN }}
+        run: python scripts/report_scraper_health.py --catalog ${{ matrix.catalog }} --database "$RUNNER_TEMP/catalog.db" --post
       - name: Prepare read-only site and snapshot report
         if: steps.check.outputs.needs_retry == 'true'
         run: |

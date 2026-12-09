@@ -168,6 +168,12 @@ jobs:
           curl --fail --silent --show-error --retry 2 --max-time 30 --request POST "$RENDER_DEPLOY_HOOK_URL" --output /dev/null
       - name: Verify production snapshot
         run: python scripts/verify_live_snapshot.py scrape-report.json
+      - name: Report scraper health telemetry
+        if: always()
+        continue-on-error: true
+        env:
+          METRICS_INGEST_TOKEN: ${{ secrets.METRICS_INGEST_TOKEN }}
+        run: python scripts/report_scraper_health.py --catalog snow --database catalogs/fresh-powder/data/deals.db --post
       - name: Send rare-deal alerts when configured
         env:
           RESEND_API_KEY: ${{ secrets.RESEND_API_KEY }}
@@ -249,6 +255,12 @@ jobs:
           curl --fail --silent --show-error --retry 2 --max-time 30 --request POST "$RENDER_DEPLOY_HOOK_URL" --output /dev/null
       - name: Verify production snapshot
         run: python scripts/verify_live_snapshot.py scrape-report.json
+      - name: Report scraper health telemetry
+        if: always()
+        continue-on-error: true
+        env:
+          METRICS_INGEST_TOKEN: ${{ secrets.METRICS_INGEST_TOKEN }}
+        run: python scripts/report_scraper_health.py --catalog snow --database catalogs/fresh-powder/data/deals.db --post
       - name: Send rare-deal alerts when configured
         env:
           RESEND_API_KEY: ${{ secrets.RESEND_API_KEY }}
