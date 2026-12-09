@@ -150,3 +150,31 @@ test('static /feeds/* RSS and JSON feeds are edge-cached', async () => {
   assert.equal(jsonHit.headers.get('X-Clearcut-Edge-Cache'), 'HIT');
   assert.equal(calls.length, 2);
 });
+
+test('/_t/script.js proxies stats.clifan.com and /go emits non-blocking op_event', async () => {
+  const { pending, calls, ctx } = makeEnv([
+    () => new Response('window.clifanTrack = () => {};', {
+      status: 200,
+      headers: { 'content-type': 'application/javascript; charset=utf-8' },
+    }),
+    () => new Response(null, {
+      status: 302,
+      headers: { location: 'https://www.evo.com/skis' },
+    }),
+    () => new Response('{"ok":true}', { status: 202 }),
+  ]);
+
+  const scriptResp = await worker.fetch(new Request('https://freshpowder.clifan.com/_t/script.js'), {}, ctx);
+  assert.equal(scriptResp.status, 200);
+  assert.match(await scriptResp.text(), /clifanTrack/);
+
+  const goResp = await worker.fetch(
+    new Request('https://freshpowder.clifan.com/go?catalog=snow'),
+    { METRICS_INGEST_TOKEN: 'cc-token' },
+    ctx,
+  );
+  assert.equal(goResp.status, 302);
+  await Promise.all(pending);
+  assert.equal(calls.length, 3);
+  assert.equal(calls[2].url, 'https://stats.clifan.com/api/op');
+});
