@@ -34,7 +34,11 @@
       const dims = {page: location.pathname};
       if (fields.store) dims.store = String(fields.store).slice(0, 48);
       if (fields.category) dims.category = String(fields.category).slice(0, 48);
-      try { window.clifanTrack(`clearcut.${event_type}`, dims); } catch (_) {}
+      try {
+        window.clifanTrack(`clearcut.${event_type}`, dims);
+      } catch (err) {
+        if (typeof console !== 'undefined') console.warn('clifanTrack failed:', err);
+      }
     }
     // Sequence the first page view before clicks so the short-session cookie exists.
     queue = queue.then(() => fetch('/api/event', {

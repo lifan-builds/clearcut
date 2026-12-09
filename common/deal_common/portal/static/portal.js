@@ -137,8 +137,18 @@
   function readLocker() {
     try {
       return JSON.parse(localStorage.getItem(LOCKER_KEY) || "{}") || {};
-    } catch (_) {
+    } catch (err) {
+      console.warn("Unable to read locker from storage:", err);
       return {};
+    }
+  }
+
+  function writeLocker(next) {
+    try {
+      if (next) localStorage.setItem(LOCKER_KEY, JSON.stringify(next));
+      else localStorage.removeItem(LOCKER_KEY);
+    } catch (err) {
+      console.warn("Unable to update locker storage:", err);
     }
   }
 
@@ -182,9 +192,7 @@
   });
   closeBtn?.addEventListener("click", () => dialog?.close());
   clearBtn?.addEventListener("click", () => {
-    try {
-      localStorage.removeItem(LOCKER_KEY);
-    } catch (_) {}
+    writeLocker(null);
     if (lockerForm) lockerForm.reset();
     applyLockerLinks();
     dialog?.close();
@@ -195,9 +203,7 @@
       const val = (lockerForm.elements[key]?.value || "").trim();
       if (val) next[key] = val;
     }
-    try {
-      localStorage.setItem(LOCKER_KEY, JSON.stringify(next));
-    } catch (_) {}
+    writeLocker(next);
     applyLockerLinks();
   });
 

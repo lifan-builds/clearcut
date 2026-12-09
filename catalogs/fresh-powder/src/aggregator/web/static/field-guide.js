@@ -16,6 +16,34 @@ function showToast(message) {
   box.replaceChildren(toast);
   setTimeout(() => toast.remove(), 3500);
 }
+function readStorage(key) {
+  try {
+    return localStorage.getItem(key);
+  } catch (err) {
+    console.warn(`Unable to read ${key} from storage:`, err);
+    return null;
+  }
+}
+function readStorageJson(key, fallback) {
+  const raw = readStorage(key);
+  if (!raw) return fallback;
+  try {
+    return JSON.parse(raw);
+  } catch (err) {
+    console.warn(`Unable to parse ${key} from storage:`, err);
+    return fallback;
+  }
+}
+function writeStorage(key, value) {
+  try {
+    if (value === null) localStorage.removeItem(key);
+    else localStorage.setItem(key, value);
+    return true;
+  } catch (err) {
+    console.warn(`Unable to write ${key} to storage:`, err);
+    return false;
+  }
+}
 function refreshDeals() {
   if (!form.reportValidity()) return;
   if (window.htmx) htmx.trigger(form, "submit");
@@ -207,13 +235,9 @@ if (form) {
       .classList.toggle("compact-view");
     toggle.setAttribute("aria-pressed", String(compact));
     toggle.textContent = compact ? "Grid view" : "Compact view";
-    try {
-      localStorage.setItem("fp-view", compact ? "compact" : "grid");
-    } catch (_) {}
+    writeStorage("fp-view", compact ? "compact" : "grid");
   });
-  try {
-    if (localStorage.getItem("fp-view") === "compact") toggle.click();
-  } catch (_) {}
+  if (readStorage("fp-view") === "compact") toggle.click();
 }
 const siteHeader = document.querySelector(".site-header");
 if (siteHeader) {
@@ -354,12 +378,11 @@ if (form) {
   const savedBox = document.getElementById('saved-searches');
   const saveButton = document.getElementById('save-search');
   const storageKey = 'fp-saved-searches';
-  let saved = [];
-  try {
-    const stored = JSON.parse(localStorage.getItem(storageKey) || '[]');
-    if (Array.isArray(stored)) saved = stored.filter(item => typeof item.label === 'string'
-      && typeof item.path === 'string' && item.path.startsWith('/?')).slice(0, 8);
-  } catch (_) {}
+  const stored = readStorageJson(storageKey, []);
+  let saved = Array.isArray(stored)
+    ? stored.filter(item => item && typeof item.label === 'string'
+      && typeof item.path === 'string' && item.path.startsWith('/?')).slice(0, 8)
+    : [];
   function renderSaved() {
     const list = savedBox.querySelector('ul');
     list.replaceChildren();
@@ -376,7 +399,7 @@ if (form) {
       remove.setAttribute('aria-label', 'Remove saved search: ' + item.label);
       remove.addEventListener('click', () => {
         saved.splice(index, 1);
-        try { localStorage.setItem(storageKey, JSON.stringify(saved)); } catch (_) {}
+        writeStorage(storageKey, JSON.stringify(saved));
         renderSaved();
         saveButton.focus();
       });
@@ -448,28 +471,21 @@ let syncSnowProfileChrome = () => {};
   }
   function readProfile() {
     let values = [];
-    try {
-      const stored = JSON.parse(localStorage.getItem(PROFILE_KEY) || "null");
-      if (stored && Array.isArray(stored.values)) values = parseSizes(stored.values.join(","));
-    } catch (_) {}
+    const stored = readStorageJson(PROFILE_KEY, null);
+    if (stored && Array.isArray(stored.values)) values = parseSizes(stored.values.join(","));
     if (!values.length) {
-      try {
-        const locker = JSON.parse(localStorage.getItem(LOCKER_KEY) || "{}") || {};
-        if (typeof locker.snow === "string" && locker.snow.trim()) values = parseSizes(locker.snow);
-      } catch (_) {}
+      const locker = readStorageJson(LOCKER_KEY, {}) || {};
+      if (typeof locker.snow === "string" && locker.snow.trim()) values = parseSizes(locker.snow);
     }
     return values;
   }
   function writeProfile(values) {
     const clean = parseSizes((values || []).join(","));
-    try {
-      if (clean.length) localStorage.setItem(PROFILE_KEY, JSON.stringify({ values: clean }));
-      else localStorage.removeItem(PROFILE_KEY);
-      const locker = JSON.parse(localStorage.getItem(LOCKER_KEY) || "{}") || {};
-      if (clean.length) locker.snow = clean.join(", ");
-      else delete locker.snow;
-      localStorage.setItem(LOCKER_KEY, JSON.stringify(locker));
-    } catch (_) {}
+    writeStorage(PROFILE_KEY, clean.length ? JSON.stringify({ values: clean }) : null);
+    const locker = readStorageJson(LOCKER_KEY, {}) || {};
+    if (clean.length) locker.snow = clean.join(", ");
+    else delete locker.snow;
+    writeStorage(LOCKER_KEY, JSON.stringify(locker));
     return clean;
   }
   function summarize(values) {

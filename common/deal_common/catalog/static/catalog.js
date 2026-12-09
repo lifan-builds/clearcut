@@ -53,23 +53,29 @@
     return out;
   }
 
+  function readStorageJson(storageKey, fallback) {
+    try {
+      const raw = localStorage.getItem(storageKey);
+      return raw ? JSON.parse(raw) : fallback;
+    } catch (err) {
+      console.warn(`Unable to read ${storageKey} from storage:`, err);
+      return fallback;
+    }
+  }
+
   function readProfile() {
     let values = [];
     let format = "";
-    try {
-      const stored = JSON.parse(localStorage.getItem(PROFILE_KEY) || "null");
-      if (stored && typeof stored === "object") {
-        values = parseList(Array.isArray(stored.values) ? stored.values.join(",") : "");
-        format = typeof stored.format === "string" ? normValue(stored.format) : "";
-      }
-    } catch (_) {}
+    const stored = readStorageJson(PROFILE_KEY, null);
+    if (stored && typeof stored === "object") {
+      values = parseList(Array.isArray(stored.values) ? stored.values.join(",") : "");
+      format = typeof stored.format === "string" ? normValue(stored.format) : "";
+    }
     if (!values.length) {
-      try {
-        const locker = JSON.parse(localStorage.getItem(LOCKER_KEY) || "{}") || {};
-        if (typeof locker[slug] === "string" && locker[slug].trim()) {
-          values = parseList(locker[slug]);
-        }
-      } catch (_) {}
+      const locker = readStorageJson(LOCKER_KEY, {}) || {};
+      if (typeof locker[slug] === "string" && locker[slug].trim()) {
+        values = parseList(locker[slug]);
+      }
     }
     return { values, format };
   }
@@ -85,11 +91,13 @@
       } else {
         localStorage.removeItem(PROFILE_KEY);
       }
-      const locker = JSON.parse(localStorage.getItem(LOCKER_KEY) || "{}") || {};
+      const locker = readStorageJson(LOCKER_KEY, {}) || {};
       if (clean.values.length) locker[slug] = clean.values.join(", ");
       else delete locker[slug];
       localStorage.setItem(LOCKER_KEY, JSON.stringify(locker));
-    } catch (_) {}
+    } catch (err) {
+      console.warn("Unable to persist profile to storage:", err);
+    }
     return clean;
   }
 
@@ -113,7 +121,6 @@
     if (copyBtn) copyText(copyBtn.dataset.copyUrl || "", copyBtn);
   });
 
-  // ---- My Size / My Platform Profile UI ----
   const triggerBtn = document.getElementById("my-size-trigger");
   const triggerLabel = document.getElementById("my-size-trigger-label");
   const quickPill = document.getElementById("my-size-quick");
@@ -412,18 +419,16 @@
 
   syncChrome();
 
-  // ---- Saved searches ----
   const button = document.getElementById("save-search");
   if (!button) return;
   const container = document.getElementById("saved-searches");
   const status = document.getElementById("save-status");
   const key = `deal-aggregator:${slug}:searches`;
   const allowed = new Set(["q", "category", "brand", "store", "size", "format", "platform", "min_reference", "max_price", "min_discount", "stock", "sort"]);
-  let saved = [];
-  try {
-    const parsed = JSON.parse(localStorage.getItem(key) || "[]");
-    if (Array.isArray(parsed)) saved = parsed.filter((item) => item && typeof item.query === "string" && typeof item.label === "string").slice(0, 8);
-  } catch {}
+  const parsedSaved = readStorageJson(key, []);
+  let saved = Array.isArray(parsedSaved)
+    ? parsedSaved.filter((item) => item && typeof item.query === "string" && typeof item.label === "string").slice(0, 8)
+    : [];
   function safeQuery(query) {
     const params = new URLSearchParams(query);
     for (const name of [...params.keys()]) if (!allowed.has(name)) params.delete(name);
