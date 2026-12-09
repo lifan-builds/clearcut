@@ -33,208 +33,101 @@ jobs:
 
   refresh:
     needs: verify
-    runs-on: ubuntu-latest
-    timeout-minutes: 60
-    strategy:
-      fail-fast: false
-      max-parallel: 1
-      matrix:
-        include:
-          - catalog: cycling
-            command: cycling-deals
-            site_variable: CYCLING_SITE_URL
-          - catalog: tools
-            command: tool-deals
-            site_variable: TOOLS_SITE_URL
-          - catalog: camp
-            command: camp-deals
-            site_variable: CAMP_SITE_URL
-          - catalog: watersports
-            command: water-deals
-            site_variable: WATER_SITE_URL
-    env:
-      SITE_URL: ${{ vars[matrix.site_variable] }}
-    steps:
-      - name: Verify deployment configuration
-        id: cfg
-        env:
-          DATA_REPO_TOKEN: ${{ secrets.DATA_REPO_TOKEN }}
-        run: |
-          if [ -z "$DATA_REPO_TOKEN" ]; then echo "::error::Missing configuration: DATA_REPO_TOKEN"; exit 1; fi
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
-        with:
-          python-version: '3.12'
-          cache: pip
-      - run: pip install -e '.[dev]'
-      - name: Restore previous public snapshot and history
-        env:
-          GITHUB_TOKEN: ${{ github.token }}
-          BOOTSTRAP: ${{ inputs.bootstrap_history }}
-          CATALOG: ${{ matrix.catalog }}
-        run: |
-          args=()
-          if [ "$BOOTSTRAP" = 'true' ]; then args+=(--bootstrap); fi
-          python scripts/restore_catalog.py "$CATALOG" --database "$RUNNER_TEMP/catalog.db" "${args[@]}"
-      - name: Refresh configured sources
-        run: |
-          set -o pipefail
-          ${{ matrix.command }} refresh --database "$RUNNER_TEMP/catalog.db" --allow-incomplete | tee "$RUNNER_TEMP/source-refresh.json"
-      - name: Evaluate refresh completeness
-        id: eval
-        run: |
-          jq '{
-            needs_retry: (
-              (map(select(.status == "complete")) | length) < ([1, (length * 0.6 | floor)] | max)
-              or any(.[] | select(.status != "complete") | .collections[]?; .http_status == 429)
-            )
-          }' "$RUNNER_TEMP/source-refresh.json" > "$RUNNER_TEMP/retry-state.json"
-          jq -r '"needs_retry=\(.needs_retry)"' "$RUNNER_TEMP/retry-state.json" >> "$GITHUB_OUTPUT"
-      - name: Stage retry handoff
-        run: |
-          mkdir "$RUNNER_TEMP/retry-handoff"
-          cp "$RUNNER_TEMP/retry-state.json" "$RUNNER_TEMP/retry-handoff/"
-          if [ '${{ steps.eval.outputs.needs_retry }}' = 'true' ]; then
-            cp "$RUNNER_TEMP/catalog.db" "$RUNNER_TEMP/source-refresh.json" "$RUNNER_TEMP/retry-handoff/"
-          fi
-      - uses: actions/upload-artifact@v4
-        with:
-          name: catalog-retry-${{ matrix.catalog }}
-          path: ${{ runner.temp }}/retry-handoff/
-          retention-days: 3
-      - name: Audit selected offers against merchant endpoints
-        if: steps.eval.outputs.needs_retry != 'true'
-        run: python scripts/audit_merchants.py --catalog ${{ matrix.catalog }} --database "$RUNNER_TEMP/catalog.db" --output "$RUNNER_TEMP/merchant-audit.json" --seed "$(date -u +%Y%m%d)"
-      - name: Report scraper health telemetry
-        if: always()
-        continue-on-error: true
-        env:
-          METRICS_INGEST_TOKEN: ${{ secrets.METRICS_INGEST_TOKEN }}
-        run: |
-          if [ -f "$RUNNER_TEMP/catalog.db" ]; then
-            python scripts/report_scraper_health.py --catalog ${{ matrix.catalog }} --database "$RUNNER_TEMP/catalog.db" --post
-          fi
-      - name: Prepare read-only site and snapshot report
-        if: steps.eval.outputs.needs_retry != 'true'
-        run: |
-          site_args=(${{ matrix.catalog }} --database "$RUNNER_TEMP/catalog.db" --output "$RUNNER_TEMP/site")
-          if [ -n "$SITE_URL" ]; then site_args+=(--public-url "$SITE_URL"); fi
-          python scripts/package_catalog.py "${site_args[@]}"
-          python scripts/audit_catalog.py --catalog ${{ matrix.catalog }} --database "$RUNNER_TEMP/catalog.db" > "$RUNNER_TEMP/snapshot-audit.json"
-      - uses: actions/upload-artifact@v4
-        if: ${{ always() && steps.eval.outputs.needs_retry == 'false' }}
-        with:
-          name: ${{ matrix.catalog }}-site
-          if-no-files-found: ignore
-          path: |
-            ${{ runner.temp }}/site/
-            ${{ runner.temp }}/source-refresh.json
-            ${{ runner.temp }}/snapshot-audit.json
-            ${{ runner.temp }}/merchant-audit.json
-          retention-days: 30
-      - name: Retain validated history in the existing data release
-        if: steps.eval.outputs.needs_retry != 'true'
-        env:
-          GH_TOKEN: ${{ secrets.DATA_REPO_TOKEN }}
-          CATALOG: ${{ matrix.catalog }}
-        run: |
-          cp "$RUNNER_TEMP/catalog.db" "$RUNNER_TEMP/$CATALOG.db"
-          gh release upload latest-data "$RUNNER_TEMP/$CATALOG.db" --clobber --repo lifan-builds/clearcut-data
-          gh release edit latest-data --repo lifan-builds/clearcut-data --notes "Validated $CATALOG snapshot from run $GITHUB_RUN_ID"
+    uses: ./.github/workflows/_catalog-refresh-pass.yml
+    with:
+      pass_number: 1
+      prev_pass_number: 0
+      is_final: false
+      bootstrap_history: ${{ inputs.bootstrap_history == true }}
+      matrix_json: '{"include":[{"catalog":"cycling","command":"cycling-deals","site_variable":"CYCLING_SITE_URL"},{"catalog":"tools","command":"tool-deals","site_variable":"TOOLS_SITE_URL"},{"catalog":"camp","command":"camp-deals","site_variable":"CAMP_SITE_URL"},{"catalog":"watersports","command":"water-deals","site_variable":"WATER_SITE_URL"}]}'
+    secrets: inherit
 
-  retry:
+  retry-1:
     needs: refresh
-    if: ${{ always() && !cancelled() && needs.refresh.result != 'skipped' }}
-    runs-on: ubuntu-latest
-    timeout-minutes: 60
-    strategy:
-      fail-fast: false
-      max-parallel: 1
-      matrix:
-        include:
-          - catalog: cycling
-            command: cycling-deals
-            site_variable: CYCLING_SITE_URL
-          - catalog: tools
-            command: tool-deals
-            site_variable: TOOLS_SITE_URL
-          - catalog: camp
-            command: camp-deals
-            site_variable: CAMP_SITE_URL
-          - catalog: watersports
-            command: water-deals
-            site_variable: WATER_SITE_URL
-    env:
-      SITE_URL: ${{ vars[matrix.site_variable] }}
-    steps:
-      - uses: actions/download-artifact@v4
-        with:
-          name: catalog-retry-${{ matrix.catalog }}
-          path: ${{ runner.temp }}/retry-handoff/
-      - name: Check retry state
-        id: check
-        run: jq -r '"needs_retry=\(.needs_retry)"' "$RUNNER_TEMP/retry-handoff/retry-state.json" >> "$GITHUB_OUTPUT"
-      - name: Verify deployment configuration
-        if: steps.check.outputs.needs_retry == 'true'
-        id: cfg
-        env:
-          DATA_REPO_TOKEN: ${{ secrets.DATA_REPO_TOKEN }}
-        run: |
-          if [ -z "$DATA_REPO_TOKEN" ]; then echo "::error::Missing configuration: DATA_REPO_TOKEN"; exit 1; fi
-      - uses: actions/checkout@v4
-        if: steps.check.outputs.needs_retry == 'true'
-      - uses: actions/setup-python@v5
-        if: steps.check.outputs.needs_retry == 'true'
-        with:
-          python-version: '3.12'
-          cache: pip
-      - run: pip install -e '.[dev]'
-        if: steps.check.outputs.needs_retry == 'true'
-      - name: Retry incomplete sources
-        if: steps.check.outputs.needs_retry == 'true'
-        run: |
-          set -o pipefail
-          cp "$RUNNER_TEMP/retry-handoff/catalog.db" "$RUNNER_TEMP/catalog.db"
-          ${{ matrix.command }} refresh --database "$RUNNER_TEMP/catalog.db" --retry-from "$RUNNER_TEMP/retry-handoff/source-refresh.json" | tee "$RUNNER_TEMP/source-refresh.json"
-      - name: Audit selected offers against merchant endpoints
-        if: steps.check.outputs.needs_retry == 'true'
-        run: python scripts/audit_merchants.py --catalog ${{ matrix.catalog }} --database "$RUNNER_TEMP/catalog.db" --output "$RUNNER_TEMP/merchant-audit.json" --seed "$(date -u +%Y%m%d)"
-      - name: Report scraper health telemetry (retry)
-        if: always() && steps.check.outputs.needs_retry == 'true'
-        continue-on-error: true
-        env:
-          METRICS_INGEST_TOKEN: ${{ secrets.METRICS_INGEST_TOKEN }}
-        run: python scripts/report_scraper_health.py --catalog ${{ matrix.catalog }} --database "$RUNNER_TEMP/catalog.db" --post
-      - name: Prepare read-only site and snapshot report
-        if: steps.check.outputs.needs_retry == 'true'
-        run: |
-          site_args=(${{ matrix.catalog }} --database "$RUNNER_TEMP/catalog.db" --output "$RUNNER_TEMP/site")
-          if [ -n "$SITE_URL" ]; then site_args+=(--public-url "$SITE_URL"); fi
-          python scripts/package_catalog.py "${site_args[@]}"
-          python scripts/audit_catalog.py --catalog ${{ matrix.catalog }} --database "$RUNNER_TEMP/catalog.db" > "$RUNNER_TEMP/snapshot-audit.json"
-      - uses: actions/upload-artifact@v4
-        if: ${{ always() && steps.check.outputs.needs_retry == 'true' }}
-        with:
-          name: ${{ matrix.catalog }}-site
-          if-no-files-found: ignore
-          path: |
-            ${{ runner.temp }}/site/
-            ${{ runner.temp }}/source-refresh.json
-            ${{ runner.temp }}/snapshot-audit.json
-            ${{ runner.temp }}/merchant-audit.json
-          retention-days: 30
-      - name: Retain validated history in the existing data release
-        if: steps.check.outputs.needs_retry == 'true'
-        env:
-          GH_TOKEN: ${{ secrets.DATA_REPO_TOKEN }}
-          CATALOG: ${{ matrix.catalog }}
-        run: |
-          cp "$RUNNER_TEMP/catalog.db" "$RUNNER_TEMP/$CATALOG.db"
-          gh release upload latest-data "$RUNNER_TEMP/$CATALOG.db" --clobber --repo lifan-builds/clearcut-data
-          gh release edit latest-data --repo lifan-builds/clearcut-data --notes "Validated $CATALOG snapshot from run $GITHUB_RUN_ID"
+    if: ${{ always() && !cancelled() && needs.refresh.outputs.has_pending == 'true' }}
+    uses: ./.github/workflows/_catalog-refresh-pass.yml
+    with:
+      pass_number: 2
+      prev_pass_number: 1
+      is_final: false
+      bootstrap_history: ${{ inputs.bootstrap_history == true }}
+      matrix_json: ${{ needs.refresh.outputs.pending_matrix_json }}
+    secrets: inherit
+
+  retry-2:
+    needs: retry-1
+    if: ${{ always() && !cancelled() && needs.retry-1.outputs.has_pending == 'true' }}
+    uses: ./.github/workflows/_catalog-refresh-pass.yml
+    with:
+      pass_number: 3
+      prev_pass_number: 2
+      is_final: false
+      bootstrap_history: ${{ inputs.bootstrap_history == true }}
+      matrix_json: ${{ needs.retry-1.outputs.pending_matrix_json }}
+    secrets: inherit
+
+  retry-3:
+    needs: retry-2
+    if: ${{ always() && !cancelled() && needs.retry-2.outputs.has_pending == 'true' }}
+    uses: ./.github/workflows/_catalog-refresh-pass.yml
+    with:
+      pass_number: 4
+      prev_pass_number: 3
+      is_final: false
+      bootstrap_history: ${{ inputs.bootstrap_history == true }}
+      matrix_json: ${{ needs.retry-2.outputs.pending_matrix_json }}
+    secrets: inherit
+
+  retry-4:
+    needs: retry-3
+    if: ${{ always() && !cancelled() && needs.retry-3.outputs.has_pending == 'true' }}
+    uses: ./.github/workflows/_catalog-refresh-pass.yml
+    with:
+      pass_number: 5
+      prev_pass_number: 4
+      is_final: false
+      bootstrap_history: ${{ inputs.bootstrap_history == true }}
+      matrix_json: ${{ needs.retry-3.outputs.pending_matrix_json }}
+    secrets: inherit
+
+  retry-5:
+    needs: retry-4
+    if: ${{ always() && !cancelled() && needs.retry-4.outputs.has_pending == 'true' }}
+    uses: ./.github/workflows/_catalog-refresh-pass.yml
+    with:
+      pass_number: 6
+      prev_pass_number: 5
+      is_final: false
+      bootstrap_history: ${{ inputs.bootstrap_history == true }}
+      matrix_json: ${{ needs.retry-4.outputs.pending_matrix_json }}
+    secrets: inherit
+
+  retry-6:
+    needs: retry-5
+    if: ${{ always() && !cancelled() && needs.retry-5.outputs.has_pending == 'true' }}
+    uses: ./.github/workflows/_catalog-refresh-pass.yml
+    with:
+      pass_number: 7
+      prev_pass_number: 6
+      is_final: false
+      bootstrap_history: ${{ inputs.bootstrap_history == true }}
+      matrix_json: ${{ needs.retry-5.outputs.pending_matrix_json }}
+    secrets: inherit
+
+  retry-final:
+    needs: retry-6
+    if: ${{ always() && !cancelled() && needs.retry-6.outputs.has_pending == 'true' }}
+    uses: ./.github/workflows/_catalog-refresh-pass.yml
+    with:
+      pass_number: 8
+      prev_pass_number: 7
+      is_final: true
+      bootstrap_history: ${{ inputs.bootstrap_history == true }}
+      matrix_json: ${{ needs.retry-6.outputs.pending_matrix_json }}
+    secrets: inherit
 
   deploy-render:
-    needs: [verify, refresh, retry]
+    needs: [verify, refresh, retry-1, retry-2, retry-3, retry-4, retry-5, retry-6, retry-final]
     if: ${{ always() && !cancelled() && needs.verify.result == 'success' }}
     runs-on: ubuntu-latest
     steps:

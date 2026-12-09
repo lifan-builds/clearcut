@@ -74,15 +74,29 @@ def test_shopify_user_agent_never_spoofs_chrome() -> None:
 
 
 def test_catalog_refresh_and_retry_run_serially_on_ubuntu() -> None:
-    workflow = (REPO_ROOT / ".github/workflows/catalog-refresh.yml").read_text(encoding="utf-8")
-    for job, option in (("verify", None), ("refresh", "--allow-incomplete"), ("retry", "--retry-from")):
+    workflows = REPO_ROOT / ".github" / "workflows"
+    workflow = (workflows / "catalog-refresh.yml").read_text(encoding="utf-8")
+    reusable = (workflows / "_catalog-refresh-pass.yml").read_text(encoding="utf-8")
+
+    verify_body = re.split(r"^  [\w-]+:$", workflow.split("\n  verify:\n", 1)[1], maxsplit=1, flags=re.MULTILINE)[0]
+    assert "    runs-on: ubuntu-latest\n" in verify_body
+    assert "python scripts/check.py -q" in verify_body
+
+    pass_jobs = ("refresh", "retry-1", "retry-2", "retry-3", "retry-4", "retry-5", "retry-6", "retry-final")
+    for idx, job in enumerate(pass_jobs, start=1):
         body = re.split(r"^  [\w-]+:$", workflow.split(f"\n  {job}:\n", 1)[1], maxsplit=1, flags=re.MULTILINE)[0]
-        assert "    runs-on: ubuntu-latest\n" in body
-        if option:
-            assert "      max-parallel: 1\n" in body
-            assert option in body
-        else:
-            assert "python scripts/check.py -q" in body
+        assert "    uses: ./.github/workflows/_catalog-refresh-pass.yml\n" in body
+        assert f"      pass_number: {idx}\n" in body
+        expected_final = "true" if job == "retry-final" else "false"
+        assert f"      is_final: {expected_final}\n" in body
+
+    run_body = re.split(r"^  [\w-]+:$", reusable.split("\n  run:\n", 1)[1], maxsplit=1, flags=re.MULTILINE)[0]
+    assert "    runs-on: ubuntu-latest\n" in run_body
+    assert "      max-parallel: 1\n" in run_body
+    assert "--allow-incomplete" in run_body
+    assert "--retry-from" in run_body
+    assert "/sys/class/dmi/id/sys_vendor" in run_body
+    assert 'if [ "$is_aws" = \'true\' ] && [ "$IS_FINAL" != \'true\' ]' in run_body
 
     restore = (REPO_ROOT / "scripts" / "restore_catalog.py").read_text(encoding="utf-8")
     assert "with closing(sqlite3.connect(" in restore

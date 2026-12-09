@@ -429,3 +429,93 @@ def test_terminal_429_notifies_pacer(retry_after, attempts, budget, expected):
 
     asyncio.run(run())
     assert waits == [expected]
+
+
+def test_shopify_pacer_trips_ip_circuit_breaker_and_skips_queued_stores(monkeypatch):
+    import deal_common.http as http_mod
+
+    now = [3000.0]
+
+    async def fake_sleep(seconds):
+        now[0] += max(0.0, seconds)
+
+    monkeypatch.setattr(http_mod.asyncio, "sleep", fake_sleep)
+    monkeypatch.setattr(http_mod.time, "monotonic", lambda: now[0])
+
+    requested_hosts = []
+
+    def handle(request):
+        requested_hosts.append(request.url.host)
+        if not request.url.path.endswith("/products.json"):
+            return httpx.Response(200, text="<html>ok</html>")
+        return httpx.Response(429, headers={"Retry-After": "60"})
+
+    async def run():
+        pacer = ShopifyPacer(global_gap=1.5, domain_json_gap=35.0, max_rate_limited_domains=2)
+        stores = [
+            RetailerConfig(f"Shop {i}", f"shop{i}.example", [f"https://shop{i}.example/collections/sale"])
+            for i in range(1, 5)
+        ]
+        outcomes = {}
+        async with httpx.AsyncClient(transport=httpx.MockTransport(handle)) as client:
+            for store in stores:
+                outcome = {"errors": 0, "pages": 0}
+                await fetch_products(
+                    store, ShopifyParser(), client, semaphore=asyncio.Semaphore(1),
+                    delay=1.5, outcome=outcome, pacer=pacer,
+                )
+                outcomes[store.domain] = outcome
+        return outcomes, pacer
+
+    outcomes, pacer = asyncio.run(run())
+    assert pacer.is_ip_throttled is True
+    assert outcomes["shop1.example"]["collections"][0]["http_status"] == 429
+    assert outcomes["shop2.example"]["collections"][0]["http_status"] == 429
+    # Once 2 distinct Shopify domains exhaust retries with 429, queued stores short-circuit with zero HTTP requests.
+    assert outcomes["shop3.example"]["collections"][0]["status"] == "rate_limited"
+    assert outcomes["shop3.example"]["collections"][0]["http_status"] == 429
+    assert outcomes["shop4.example"]["collections"][0]["status"] == "rate_limited"
+    assert "shop3.example" not in requested_hosts
+    assert "shop4.example" not in requested_hosts
+
+
+def test_shopify_pacer_circuit_breaker_does_not_trip_below_threshold(monkeypatch):
+    import deal_common.http as http_mod
+
+    now = [4000.0]
+
+    async def fake_sleep(seconds):
+        now[0] += max(0.0, seconds)
+
+    monkeypatch.setattr(http_mod.asyncio, "sleep", fake_sleep)
+    monkeypatch.setattr(http_mod.time, "monotonic", lambda: now[0])
+
+    def handle(request):
+        if request.url.host == "throttled.example" and request.url.path.endswith("/products.json"):
+            return httpx.Response(429, headers={"Retry-After": "60"})
+        if request.url.path.endswith("/products.json"):
+            return httpx.Response(200, json={"products": []})
+        return httpx.Response(200, text="<html>ok</html>")
+
+    async def run():
+        pacer = ShopifyPacer(global_gap=1.5, domain_json_gap=35.0, max_rate_limited_domains=3)
+        stores = [
+            RetailerConfig("Throttled", "throttled.example", ["https://throttled.example/collections/sale"]),
+            RetailerConfig("Healthy", "healthy.example", ["https://healthy.example/collections/sale"]),
+        ]
+        outcomes = {}
+        async with httpx.AsyncClient(transport=httpx.MockTransport(handle)) as client:
+            for store in stores:
+                outcome = {"errors": 0, "pages": 0}
+                await fetch_products(
+                    store, ShopifyParser(), client, semaphore=asyncio.Semaphore(1),
+                    delay=1.5, outcome=outcome, pacer=pacer,
+                )
+                outcomes[store.domain] = outcome
+        return outcomes, pacer
+
+    outcomes, pacer = asyncio.run(run())
+    assert pacer.is_ip_throttled is False
+    assert outcomes["throttled.example"]["errors"] == 1
+    assert outcomes["healthy.example"]["errors"] == 0
+    assert outcomes["healthy.example"]["collections"][0]["status"] == "complete"

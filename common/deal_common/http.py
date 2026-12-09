@@ -55,7 +55,8 @@ class ShopifyPacer:
     """Coordinate cross-store pacing and per-domain /products.json cooldowns."""
 
     def __init__(self, *, global_gap: float = 1.5, domain_json_gap: float = SHOPIFY_DOMAIN_JSON_GAP,
-                 global_json_gap: float | None = None):
+                 global_json_gap: float | None = None,
+                 max_rate_limited_domains: int | None = None):
         self.global_gap = max(0.0, global_gap)
         if global_json_gap is None:
             global_json_gap = self.global_gap
@@ -63,14 +64,26 @@ class ShopifyPacer:
                 global_json_gap = max(self.global_gap, SHOPIFY_DEFAULT_GLOBAL_JSON_GAP)
         self.global_json_gap = max(0.0, global_json_gap)
         self.domain_json_gap = max(0.0, domain_json_gap)
+        self.max_rate_limited_domains = max_rate_limited_domains
         self._global_lock = asyncio.Lock()
         self._global_next = 0.0
         self._global_json_next = 0.0
         self._domain_next: dict[str, float] = {}
         self._domain_last_json: dict[str, float] = {}
         self._consecutive_ip_429_domains: set[str] = set()
+        self._terminal_429_domains: set[str] = set()
         self._ip_cooldown_waves = 0
         self._ip_cooldown_until = 0.0
+
+    @property
+    def is_ip_throttled(self) -> bool:
+        return (
+            self.max_rate_limited_domains is not None
+            and len(self._terminal_429_domains) >= self.max_rate_limited_domains
+        )
+
+    def note_terminal_rate_limit(self, domain: str) -> None:
+        self._terminal_429_domains.add(domain)
 
     def _domain_ready_at(self, domain: str) -> float:
         ready = self._domain_next.get(domain, 0.0)
@@ -81,12 +94,16 @@ class ShopifyPacer:
 
     async def wait_turn(self, domain: str, *, is_json_feed: bool) -> None:
         while True:
+            if self.is_ip_throttled:
+                return
             if is_json_feed:
                 remaining = max(self._domain_ready_at(domain), self._global_json_next) - time.monotonic()
                 if remaining > 0:
                     await asyncio.sleep(remaining)
                     continue
             async with self._global_lock:
+                if self.is_ip_throttled:
+                    return
                 if is_json_feed:
                     remaining = max(self._domain_ready_at(domain), self._global_json_next) - time.monotonic()
                     if remaining > 0:
@@ -173,7 +190,8 @@ async def fetch_listing(client: httpx.AsyncClient, url: str, delay: float,
                         max_retry_wait: float = MAX_RETRY_WAIT_SECONDS,
                         max_attempts: int = 4,
                         on_rate_limit: Callable[[float], None] | None = None,
-                        before_retry: Callable[[], Awaitable[None]] | None = None) -> httpx.Response:
+                        before_retry: Callable[[], Awaitable[None]] | None = None,
+                        should_abort_retry: Callable[[], bool] | None = None) -> httpx.Response:
     """Pace every request, including collection boundaries; retry temporary failures."""
     options: dict = {}
     if follow_redirects is not None:
@@ -205,13 +223,16 @@ async def fetch_listing(client: httpx.AsyncClient, url: str, delay: float,
             wait_seconds = max(0.0, seconds)
             if response.status_code == 429 and on_rate_limit is not None:
                 on_rate_limit(min(wait_seconds, 65.0))
-            if exceeds_retry_after or attempt == attempts - 1 or total_retry_wait + wait_seconds > max_retry_wait:
+            if (exceeds_retry_after or attempt == attempts - 1 or total_retry_wait + wait_seconds > max_retry_wait
+                    or (response.status_code == 429 and should_abort_retry is not None and should_abort_retry())):
                 response.raise_for_status()
             total_retry_wait += wait_seconds
             if before_retry is not None:
                 if response.status_code != 429:
                     await asyncio.sleep(wait_seconds)
                 await before_retry()
+                if response.status_code == 429 and should_abort_retry is not None and should_abort_retry():
+                    response.raise_for_status()
             else:
                 await asyncio.sleep(wait_seconds)
         except httpx.TransportError:
@@ -263,7 +284,7 @@ async def fetch_products(store: RetailerConfig, parser: BaseParser, client: http
         seen_pages: set[str] = set()
         collection = {"url": url, "pages": 0, "products": 0, "status": "complete"}
         outcome.setdefault("collections", []).append(collection)
-        if domain_rate_limited:
+        if domain_rate_limited or (active_pacer is not None and active_pacer.is_ip_throttled):
             outcome["errors"] += 1
             collection.update(status="rate_limited", http_status=429)
             continue
@@ -276,7 +297,18 @@ async def fetch_products(store: RetailerConfig, parser: BaseParser, client: http
                     async with semaphore:
                         if active_pacer is not None:
                             await active_pacer.wait_turn(store.domain, is_json_feed=False)
-                            storefront = await fetch_listing(client, url, 0.0, headers=SHOPIFY_HTML_HEADERS)
+                            if active_pacer.is_ip_throttled:
+                                collection.update(status="rate_limited", http_status=429)
+                                outcome["errors"] += 1
+                                domain_rate_limited = True
+                                continue
+                            storefront = await fetch_listing(
+                                client,
+                                url,
+                                0.0,
+                                headers=SHOPIFY_HTML_HEADERS,
+                                should_abort_retry=lambda p=active_pacer: p.is_ip_throttled,
+                            )
                         else:
                             storefront = await fetch_listing(client, url, delay, headers=SHOPIFY_HTML_HEADERS)
                     session_warmed = True
@@ -295,6 +327,7 @@ async def fetch_products(store: RetailerConfig, parser: BaseParser, client: http
                         if exc.response.status_code == 429:
                             domain_rate_limited = True
                             if active_pacer is not None:
+                                active_pacer.note_terminal_rate_limit(store.domain)
                                 active_pacer.backoff_domain(store.domain, 65.0)
                     outcome["errors"] += 1
                     continue
@@ -304,7 +337,8 @@ async def fetch_products(store: RetailerConfig, parser: BaseParser, client: http
                 async with semaphore:
                     if active_pacer is not None:
                         await active_pacer.wait_turn(store.domain, is_json_feed=False)
-                        await fetch_listing(client, url, 0.0, headers=SHOPIFY_HTML_HEADERS, max_attempts=1)
+                        if not active_pacer.is_ip_throttled:
+                            await fetch_listing(client, url, 0.0, headers=SHOPIFY_HTML_HEADERS, max_attempts=1)
                     else:
                         await fetch_listing(client, url, delay, headers=SHOPIFY_HTML_HEADERS, max_attempts=1)
             except httpx.HTTPError as exc:
@@ -329,6 +363,11 @@ async def fetch_products(store: RetailerConfig, parser: BaseParser, client: http
                     req_headers = _shopify_json_headers(url) if is_json_feed else None
                     if active_pacer is not None:
                         await active_pacer.wait_turn(store.domain, is_json_feed=is_json_feed)
+                        if active_pacer.is_ip_throttled:
+                            outcome["errors"] += 1
+                            collection.update(status="rate_limited", http_status=429)
+                            domain_rate_limited = True
+                            break
                         resp = await fetch_listing(
                             client,
                             current_url,
@@ -341,6 +380,7 @@ async def fetch_products(store: RetailerConfig, parser: BaseParser, client: http
                             before_retry=lambda d=store.domain, jf=is_json_feed: active_pacer.wait_turn(
                                 d, is_json_feed=jf
                             ),
+                            should_abort_retry=lambda p=active_pacer: p.is_ip_throttled,
                         )
                         active_pacer.note_success(store.domain, is_json_feed=is_json_feed)
                     else:
@@ -358,6 +398,7 @@ async def fetch_products(store: RetailerConfig, parser: BaseParser, client: http
                         if exc.response.status_code == 429:
                             domain_rate_limited = True
                             if active_pacer is not None:
+                                active_pacer.note_terminal_rate_limit(store.domain)
                                 active_pacer.backoff_domain(store.domain, 65.0)
                     log.error("[%s] HTTP error: %s", store.name, exc)
                     break
@@ -412,6 +453,7 @@ async def fetch_products(store: RetailerConfig, parser: BaseParser, client: http
                     if exc.response.status_code == 429:
                         domain_rate_limited = True
                         if active_pacer is not None:
+                            active_pacer.note_terminal_rate_limit(store.domain)
                             active_pacer.backoff_domain(store.domain, 65.0)
                 break
             except (ValueError, TypeError, KeyError, AttributeError) as exc:

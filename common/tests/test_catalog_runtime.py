@@ -150,6 +150,25 @@ def test_catalog_cli_retries_only_incomplete_and_missing_sources(tmp_path, monke
     assert [row["source"] for row in merged if row["status"] == "complete"] == names[:3]
 
 
+def test_catalog_cli_enables_429_circuit_breaker_only_when_allow_incomplete(tmp_path, monkeypatch):
+    catalog = replace(CYCLING, sources=CYCLING.sources[:2])
+    seen_limits = []
+
+    async def fake_refresh(cat, path, *, max_rate_limited_domains=None, **kwargs):
+        seen_limits.append(max_rate_limited_domains)
+        return [{"source": s.name, "status": "complete", "errors": 0, "pages": 1, "collections": [{}]}
+                for s in cat.sources]
+
+    monkeypatch.setattr("deal_common.catalog.cli.refresh", fake_refresh)
+    cli = catalog_cli(catalog)
+    runner = CliRunner()
+    db_args = ["refresh", "--database", str(tmp_path / "catalog.db")]
+
+    assert runner.invoke(cli, [*db_args, "--allow-incomplete"]).exit_code == 0
+    assert runner.invoke(cli, db_args).exit_code == 0
+    assert seen_limits == [3, None]
+
+
 @pytest.mark.parametrize("mode", ["malformed", "truncated", "currency", "forbidden"])
 def test_refresh_failures_do_not_renew_or_remove_previous_data(tmp_path, mode):
     db = tmp_path / "test.db"

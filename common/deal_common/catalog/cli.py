@@ -25,15 +25,18 @@ def catalog_cli(catalog: Catalog):
     @click.option("--retry-from", type=click.Path(path_type=Path, exists=True), help="Retry incomplete or missing sources from a prior JSON report.")
     def refresh_command(database, max_pages, delay, allow_incomplete, retry_from):
         """Fetch configured public sources. Incomplete sources retain previous data."""
+        max_429_domains = 3 if allow_incomplete else None
         if retry_from is None:
-            reports = asyncio.run(refresh(catalog, database, max_pages=max_pages, delay=delay))
+            reports = asyncio.run(refresh(catalog, database, max_pages=max_pages, delay=delay,
+                                          max_rate_limited_domains=max_429_domains))
         else:
             prior = json.loads(retry_from.read_text(encoding="utf-8"))
             by_name = {row["source"]: row for row in prior if row["status"] == "complete"}
             incomplete_names = {source.name for source in catalog.sources} - by_name.keys()
             if incomplete_names:
                 retried = asyncio.run(refresh(catalog, database, max_pages=max_pages, delay=delay,
-                                              source_names=incomplete_names))
+                                              source_names=incomplete_names,
+                                              max_rate_limited_domains=max_429_domains))
                 by_name.update((row["source"], row) for row in retried)
             reports = [by_name[source.name] for source in catalog.sources]
         click.echo(json.dumps(reports, indent=2))

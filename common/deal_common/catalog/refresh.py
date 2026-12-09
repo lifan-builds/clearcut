@@ -99,14 +99,18 @@ DEFAULT_CONCURRENCY = 6
 
 async def refresh(catalog: Catalog, path: Path, *, max_pages: int = 30,
                   delay: float = 1.5, concurrency: int = DEFAULT_CONCURRENCY, transport=None,
-                  source_names: set[str] | None = None) -> list[dict]:
+                  source_names: set[str] | None = None,
+                  max_rate_limited_domains: int | None = None) -> list[dict]:
     selected = [s for s in catalog.sources if source_names is None or s.name in source_names]
     for source in selected:
         if source.currency != "USD":
             raise ValueError("These catalogs accept USD sources only")
 
     source_gate = asyncio.Semaphore(max(1, concurrency))
-    pacer = ShopifyPacer(global_gap=delay) if delay > 0 else None
+    pacer = ShopifyPacer(
+        global_gap=delay,
+        max_rate_limited_domains=max_rate_limited_domains,
+    ) if delay > 0 else None
     db_lock = asyncio.Lock()
 
     async with httpx.AsyncClient(headers=DEFAULT_HEADERS, timeout=30, follow_redirects=True,
