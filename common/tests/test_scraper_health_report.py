@@ -50,3 +50,26 @@ def test_summarize_catalog_db_deals_healthy(tmp_path: Path):
     assert rec["ok"] is True
     assert rec["meta"]["totalSources"] == 2
     assert rec["meta"]["failedSources"] == 0
+
+
+def test_summarize_catalog_db_sources_json_string_products(tmp_path: Path):
+    db = tmp_path / "tools.db"
+    fresh = datetime.now(UTC).replace(tzinfo=None).isoformat()
+    with sqlite3.connect(db) as conn:
+        conn.execute("CREATE TABLE sources (name TEXT, status TEXT, products TEXT, successful_at TEXT)")
+        conn.executemany(
+            "INSERT INTO sources VALUES (?, ?, ?, ?)",
+            [
+                ("acme", "complete", '[{"sku": "a"}, {"sku": "b"}]', fresh),
+                ("empty-json", "complete", "[]", fresh),
+                ("numeric-str", "complete", "12", fresh),
+            ],
+        )
+
+    rec = rsh.summarize_catalog_db(db, "tools")
+    assert rec["ok"] is False
+    assert rec["meta"]["totalSources"] == 3
+    assert rec["meta"]["completeSources"] == 2
+    assert rec["meta"]["failedSources"] == 1
+    assert rec["meta"]["totalProducts"] == 14
+    assert rec["meta"]["unresolvedSample"] == "empty-json"

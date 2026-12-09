@@ -14,6 +14,32 @@ import urllib.request
 STATS_OP_URL = os.environ.get("METRICS_COLLECTOR_URL", "https://stats.clifan.com").rstrip("/") + "/api/op"
 
 
+def _product_count(raw: object) -> int:
+    if raw is None or isinstance(raw, bool):
+        return 0
+    if isinstance(raw, (int, float)):
+        return int(raw)
+    if isinstance(raw, (list, dict)):
+        return len(raw)
+    if isinstance(raw, str):
+        text = raw.strip()
+        if not text:
+            return 0
+        try:
+            return int(text)
+        except ValueError:
+            pass
+        try:
+            parsed = json.loads(text)
+        except json.JSONDecodeError:
+            return 0
+        if isinstance(parsed, (list, dict)):
+            return len(parsed)
+        if isinstance(parsed, (int, float)) and not isinstance(parsed, bool):
+            return int(parsed)
+    return 0
+
+
 def summarize_catalog_db(db_path: Path, catalog: str, stale_hours: int = 36) -> dict[str, object]:
     """Read source freshness and completion counts from a Clearcut SQLite catalog DB."""
     cutoff = (datetime.now(UTC) - timedelta(hours=stale_hours)).replace(tzinfo=None).isoformat()
@@ -25,13 +51,14 @@ def summarize_catalog_db(db_path: Path, catalog: str, stale_hours: int = 36) -> 
                 "SELECT name, status, products, successful_at FROM sources"
             ).fetchall()
             total = len(rows)
-            complete = sum(1 for r in rows if r["status"] == "complete" and (r["products"] or 0) > 0)
+            counts = [_product_count(r["products"]) for r in rows]
+            complete = sum(1 for r, cnt in zip(rows, counts) if r["status"] == "complete" and cnt > 0)
             failed = [
                 str(r["name"])
-                for r in rows
-                if r["status"] != "complete" or (r["products"] or 0) <= 0 or (r["successful_at"] or "") < cutoff
+                for r, cnt in zip(rows, counts)
+                if r["status"] != "complete" or cnt <= 0 or (r["successful_at"] or "") < cutoff
             ]
-            products = sum(int(r["products"] or 0) for r in rows)
+            products = sum(counts)
         elif "deals" in tables:
             rows = conn.execute(
                 "SELECT store, COUNT(*) AS cnt, MAX(scraped_at) AS latest FROM deals GROUP BY store"
