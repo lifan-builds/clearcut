@@ -158,4 +158,14 @@ def create_portal_app(
             media_type="application/xml",
         )
 
+    @app.get("/llms.txt", response_class=PlainTextResponse)
+    def llms_txt():
+        repo_llms = Path(__file__).resolve().parents[3] / "llms.txt"
+        if repo_llms.is_file():
+            return repo_llms.read_text(encoding="utf-8")
+        return (
+            "# Clearcut\n\n"
+            "> Multi-catalog specialist gear clearance engine by lifan-builds (https://github.com/lifan-builds/clearcut).\n"
+        )
+
     return app

@@ -1,0 +1,14 @@
+# Clearcut & FreshPowder
+
+> Multi-catalog specialist gear clearance engine powering FreshPowder (Snow), Big Ring (Cycling), Bench Drop (Tools), Highline (Camp & Climb), and Tideline (Surf, Foil & Fly) — ranked strictly by real percentage off.
+
+## Links
+- Live Portal: https://clearcut.clifan.com/
+- FreshPowder (Ski & Snowboard): https://freshpowder.clifan.com/
+- GitHub: https://github.com/lifan-builds/clearcut
+- Showcase: https://clifan.com/clearcut/
+
+## Key Capabilities
+- Indexes daily clearance snapshots across specialist North American outfitters and dealers.
+- Supports persistent size preferences ("My Locker"), category deep links, and verified outbound deal redirects.
+- Fully open-source scraping and portal architecture on GitHub.
