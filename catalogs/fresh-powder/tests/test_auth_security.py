@@ -1,12 +1,17 @@
 import asyncio
 import sqlite3
 from concurrent.futures import ThreadPoolExecutor
+from http.cookies import SimpleCookie
 from threading import Barrier, local
 
+import jwt
 import pytest
 from aggregator import auth_db
+from aggregator.auth import SESSION_COOKIE, verify_session_token
 from aggregator.web.app import create_app
 from fastapi.testclient import TestClient
+
+TEST_SIGNING_KEY = "integration-test-signing-key-32-bytes"
 
 
 @pytest.fixture
@@ -21,7 +26,7 @@ def auth_store(tmp_path, monkeypatch):
 @pytest.mark.parametrize("scheme", ["http", "https"])
 def test_admin_and_invite_cookies(auth_store, monkeypatch, scheme):
     monkeypatch.setenv("PUBLIC_MODE", "0")
-    monkeypatch.setenv("SECRET_KEY", "integration-test-signing-key-32-bytes")
+    monkeypatch.setenv("SECRET_KEY", TEST_SIGNING_KEY)
     monkeypatch.setenv("ADMIN_KEY", "local-admin")
     asyncio.run(auth_db.init_auth_db())
     asyncio.run(auth_db.create_invite_codes(["FRESH"], max_uses=1))
@@ -41,10 +46,21 @@ def test_admin_and_invite_cookies(auth_store, monkeypatch, scheme):
         client.cookies.clear()
         invite = client.post("/invite", data={"code": "fresh"})
         assert invite.status_code == 302
+        cookie = SimpleCookie(invite.headers["set-cookie"])[SESSION_COOKIE]
+        claims = jwt.decode(cookie.value, TEST_SIGNING_KEY, algorithms=["HS256"])
+        assert claims["exp"] - claims["iat"] == int(cookie["max-age"]) == 365 * 86_400
+        assert verify_session_token(cookie.value) == "FRESH"
         for response in (login, invite):
             flags = response.headers["set-cookie"].lower().split("; ")
             assert "httponly" in flags and "samesite=lax" in flags
             assert ("secure" in flags) == (scheme == "https")
+
+
+@pytest.mark.parametrize("expiry_claim", [{}, {"exp": 1}], ids=["missing-exp", "expired"])
+def test_session_token_requires_current_expiration(monkeypatch, expiry_claim):
+    monkeypatch.setenv("SECRET_KEY", TEST_SIGNING_KEY)
+    token = jwt.encode({"sub": "FRESH", "iat": 0, **expiry_claim}, TEST_SIGNING_KEY, algorithm="HS256")
+    assert verify_session_token(token) is None
 
 
 def test_invite_limit_preserves_existing_uses_and_is_atomic(auth_store, monkeypatch):

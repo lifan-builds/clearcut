@@ -10,7 +10,7 @@
   <meta property="og:type" content="website">
   {% if public_url %}<link rel="canonical" href="{{ public_url }}/"><meta property="og:url" content="{{ public_url }}/">{% endif %}
   <meta name="theme-color" content="#0d1721">
-  <link rel="stylesheet" href="{{ url_for('portal_static', path='portal.css').path }}?v=6">
+  <link rel="stylesheet" href="{{ url_for('portal_static', path='portal.css').path }}?v=7">
   <script src="{{ url_for('portal_static', path='portal.js').path }}?v=4" defer></script>
 </head>
 <body id="top" data-active-world="{{ selected_slug }}">
@@ -36,7 +36,7 @@
 
       <div class="header-right">
         <span class="header-telemetry"><span class="pulse-dot" aria-hidden="true"></span><span>{{ total_sources }} shops · Daily</span></span>
-        <a class="locker-btn" href="https://github.com/lifan-builds/clearcut" target="_blank" rel="noopener noreferrer" aria-label="Star Clearcut on GitHub" title="Star Clearcut on GitHub" style="text-decoration:none">
+        <a class="locker-btn" href="https://github.com/lifan-builds/clearcut" target="_blank" rel="noopener noreferrer" aria-label="Star Clearcut on GitHub" title="Star Clearcut on GitHub">
           <span aria-hidden="true">★</span>
           <span>Star</span>
         </a>

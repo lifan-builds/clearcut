@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import os
 import secrets
-from datetime import UTC
+import time
 
 import jwt
 from fastapi import Request, Response
@@ -13,6 +13,7 @@ from fastapi.responses import RedirectResponse
 from aggregator.config import env_flag
 
 SESSION_COOKIE = "snow_deals_session"
+SESSION_MAX_AGE_SECONDS = 365 * 86_400
 
 PUBLIC_PATHS = {"/healthz", "/status", "/invite", "/waitlist", "/static", "/admin", "/api/event", "/robots.txt", "/terms"}
 
@@ -51,20 +52,21 @@ def _is_public(path: str) -> bool:
 
 
 def create_session_token(invite_code: str) -> str:
-    from datetime import datetime
     secret_key = get_secret_key()
+    issued_at = int(time.time())
     payload = {
         "sub": invite_code,
-        "iat": datetime.now(UTC),
+        "iat": issued_at,
+        "exp": issued_at + SESSION_MAX_AGE_SECONDS,
     }
     return jwt.encode(payload, secret_key, algorithm="HS256")
 
 
 def verify_session_token(token: str) -> str | None:
     try:
-        payload = jwt.decode(token, get_secret_key(), algorithms=["HS256"])
+        payload = jwt.decode(token, get_secret_key(), algorithms=["HS256"], options={"require": ["exp"]})
         return payload.get("sub")
-    except (RuntimeError, jwt.InvalidTokenError, jwt.DecodeError):
+    except (RuntimeError, jwt.InvalidTokenError):
         return None
 
 
@@ -89,7 +91,7 @@ async def require_invite(request: Request) -> str | None:
 def set_session_cookie(request: Request, response: Response, name: str, value: str) -> None:
     forwarded_proto = request.headers.get("x-forwarded-proto", "").split(",")[0].strip().lower()
     response.set_cookie(
-        name, value, max_age=86400 * 365, httponly=True,
+        name, value, max_age=SESSION_MAX_AGE_SECONDS, httponly=True,
         secure=request.url.scheme == "https" or forwarded_proto == "https",
         samesite="lax",
     )

@@ -1,8 +1,10 @@
 import importlib.util
+import re
 import sqlite3
 from datetime import UTC, datetime
 from pathlib import Path
 
+from bs4 import BeautifulSoup
 from deal_common.catalog.storage import save_source
 from deal_common.portal import create_portal_app, default_portal_catalogs
 from deal_common.portal.definition import (
@@ -26,6 +28,11 @@ def test_portal_homepage_assets_and_validated_handoff_redirects(tmp_path):
     for world_name in ("FreshPowder", "Big Ring", "Bench Drop", "Highline", "Tideline"):
         assert world_name in home.text
     assert "default-src 'self'" in home.headers["Content-Security-Policy"]
+    assert "'unsafe-inline'" not in home.headers["Content-Security-Policy"]
+    page = BeautifulSoup(home.text, "html.parser")
+    star = page.select_one('a.locker-btn[aria-label="Star Clearcut on GitHub"]')
+    assert star["href"] == "https://github.com/lifan-builds/clearcut"
+    assert not star.has_attr("style")
     assert home.headers["X-Frame-Options"] == "DENY"
     assert home.headers["Permissions-Policy"] == "camera=(), microphone=(), geolocation=()"
     assert home.headers["CDN-Cache-Control"] == "public, s-maxage=86400, stale-while-revalidate=3600"
@@ -38,9 +45,10 @@ def test_portal_homepage_assets_and_validated_handoff_redirects(tmp_path):
     assert "noai" in cycling_tab.headers["X-Robots-Tag"]
     assert 'data-active-world="cycling"' in cycling_tab.text
 
-    portal_css = client.get("/portal-static/portal.css")
+    portal_css = client.get(page.select_one('link[rel="stylesheet"]')["href"])
     assert portal_css.status_code == 200
     assert portal_css.headers["Cross-Origin-Resource-Policy"] == "same-origin"
+    assert re.search(r"\.locker-btn\s*\{[^}]*\btext-decoration:\s*none;", portal_css.text)
     assert client.get("/portal-static/portal.js").status_code == 200
     font_resp = client.get("/static/fonts/Manrope.ttf")
     assert font_resp.status_code == 200

@@ -257,6 +257,7 @@ button {
   color: var(--ink);
   font-size: 12.5px;
   font-weight: 700;
+  text-decoration: none;
   white-space: nowrap;
   transition: background-color 180ms var(--ease-spring), color 180ms var(--ease-spring);
 }
