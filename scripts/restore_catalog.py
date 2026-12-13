@@ -16,7 +16,8 @@ sys.path.insert(0, str(ROOT / "common"))
 from deal_common.catalog.storage import read_sources
 
 RELEASE_API = "https://api.github.com/repos/lifan-builds/clearcut-data/releases/tags/latest-data"
-MAX_BYTES = 100 * 1024 * 1024
+# Cycling's 45-day observation history alone can push a snapshot past 100 MiB.
+MAX_BYTES = 256 * 1024 * 1024
 
 
 def restore(catalog: str, destination: Path, *, bootstrap=False, transport=None,
@@ -46,9 +47,10 @@ def restore(catalog: str, destination: Path, *, bootstrap=False, transport=None,
         expected_size, digest = asset.get("size"), asset.get("digest")
         if asset.get("state") != "uploaded":
             raise ValueError("Snapshot asset is not uploaded")
-        if (not isinstance(expected_size, int) or isinstance(expected_size, bool)
-                or not 0 < expected_size <= MAX_BYTES):
+        if type(expected_size) is not int or expected_size <= 0:
             raise ValueError("Invalid snapshot asset size")
+        if expected_size > MAX_BYTES:
+            raise ValueError(f"{catalog}.db size {expected_size} exceeds download budget of {MAX_BYTES} bytes")
         if not isinstance(digest, str) or not re.fullmatch(r"sha256:[0-9a-fA-F]{64}", digest):
             raise ValueError("Missing or unsupported snapshot SHA-256 metadata")
         expected_digest = digest.removeprefix("sha256:").lower()

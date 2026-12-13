@@ -75,6 +75,25 @@ def test_restore_preserves_history_and_rejects_wrong_catalog(tmp_path):
         restore_module.restore('tools', destination, transport=transport)
 
 
+@pytest.mark.parametrize('size', [107_999_232, restore_module.MAX_BYTES])
+def test_large_cycling_release_still_requires_exact_download_length(tmp_path, size):
+    # Exercise the Dec 12 cycling.db size and the inclusive budget without
+    # writing large fixtures. Both must reach the download and reject truncation.
+    body = b'truncated'
+    metadata = {**asset('cycling.db', body), 'size': size}
+
+    def handler(request):
+        if str(request.url) == restore_module.RELEASE_API:
+            return httpx.Response(200, json={'assets': [metadata]})
+        assert request.url.path.endswith('/cycling.db')
+        return httpx.Response(200, content=body)
+
+    destination = tmp_path / 'cycling.db'
+    with pytest.raises(ValueError, match='byte length does not match'):
+        restore_module.restore('cycling', destination, transport=httpx.MockTransport(handler))
+    assert not destination.exists()
+
+
 def test_metadata_auth_never_reaches_asset_or_redirect(tmp_path):
     previous = tmp_path / 'previous.db'
     save_source(previous, 'tools', 'Woodcraft', datetime.now(UTC).isoformat(), [], 'complete', {})
