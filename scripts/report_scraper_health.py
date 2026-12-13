@@ -3,13 +3,13 @@
 from __future__ import annotations
 
 import argparse
-from contextlib import closing
-from datetime import UTC, datetime, timedelta
 import json
 import os
-from pathlib import Path
 import sqlite3
 import urllib.request
+from contextlib import closing
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
 
 STATS_OP_URL = os.environ.get("METRICS_COLLECTOR_URL", "https://stats.clifan.com").rstrip("/") + "/api/op"
 

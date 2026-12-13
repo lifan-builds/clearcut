@@ -2,14 +2,14 @@
 
 from __future__ import annotations
 
-from datetime import UTC, datetime, timedelta
-from pathlib import Path
 import sqlite3
 import sys
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "scripts"))
-import report_scraper_health as rsh  # noqa: E402
+import report_scraper_health as rsh
 
 
 def test_summarize_catalog_db_sources_flags_stale_and_failed(tmp_path: Path):
